@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import re
 import typing
 from dataclasses import dataclass
 
@@ -11,10 +12,6 @@ sbsar_name_to_label: typing.Dict[str, str] = {
     "$outputsize": "Output Size",
     "$randomseed": "Random Seed",
 }
-
-
-def hash_prop(value: str):
-    return "sbp_{0}".format(bpy.path.clean_name(str(hash(value))))
 
 
 def uid_prop(uid: str):
@@ -96,3 +93,35 @@ def parse_sbsar_group(
             input_info.togglebutton = True
         group_obj.inputs.append(input_info)
     return group_tree, group_map
+
+
+_NOT_PATTERN = re.compile(r"!(?!=)")
+
+
+def visible_if_to_python(visible_if: str) -> str:
+    """Translate a Substance ``visibleIf`` expression (JavaScript like) into Python.
+
+    ``&&``/``||``/``!`` become ``and``/``or``/``not`` while ``!=`` is kept.
+    """
+    expr = visible_if.replace("&&", " and ").replace("||", " or ")
+    expr = _NOT_PATTERN.sub(" not ", expr)
+    return expr
+
+
+def eval_visible_if(visible_if: str | None, eval_delegate) -> bool:
+    """Evaluate a ``visibleIf`` expression. Inputs without expression are visible,
+    expressions that cannot be evaluated are treated as visible so the input stays reachable."""
+    if visible_if is None:
+        return True
+    if eval_delegate is None:
+        return False
+    try:
+        return bool(
+            eval(
+                visible_if_to_python(visible_if),
+                {"__builtins__": {}, "input": eval_delegate, "true": True, "false": False},
+            )
+        )
+    except Exception as e:  # noqa: BLE001 - expressions come from third party packages
+        print("Sublender: failed to evaluate visibleIf {!r}: {}".format(visible_if, e))
+        return True

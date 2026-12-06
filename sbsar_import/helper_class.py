@@ -2,7 +2,6 @@ import bpy
 import mathutils
 
 from .. import globalvar, consts
-from .. import parser
 
 
 class VectorWrapper(object):
@@ -27,6 +26,8 @@ class VectorWrapper(object):
 
 
 class EvalDelegate(object):
+    """Gives ``visibleIf`` expressions access to the current parameter values: ``input["identifier"]``."""
+
     material_name = ""
     clss_name = ""
 
@@ -34,37 +35,45 @@ class EvalDelegate(object):
         self.material_name = material_name
         self.clss_name = clss_name
 
+    @property
+    def graph_setting(self):
+        material = bpy.data.materials.get(self.material_name)
+        if material is None:
+            return None
+        return getattr(material, self.clss_name, None)
+
+    @graph_setting.setter
+    def graph_setting(self, _):
+        # Kept for backward compatibility, the value is always looked up from the material.
+        pass
+
+    def _find_prop(self, identifier: str):
+        clss_info = globalvar.graph_clss.get(self.clss_name)
+        if clss_info is None:
+            return None
+        for input_info in clss_info.sbs_graph.inputs:
+            if input_info.identifier == identifier:
+                return input_info.prop
+        return None
+
     def __getitem__(self, identifier: str):
-        sbs_graph = globalvar.graph_clss.get(self.clss_name, {}).get("sbs_graph")
-
-        graph_setting = getattr(
-            bpy.data.materials.get(self.material_name), self.clss_name
-        )
+        graph_setting = self.graph_setting
+        if graph_setting is None:
+            return False
         if identifier == "$outputsize":
+            width = int(getattr(graph_setting, consts.output_size_x))
             if getattr(graph_setting, consts.output_size_lock):
-                return VectorWrapper(
-                    [
-                        int(getattr(graph_setting, consts.output_size_x)),
-                        int(getattr(graph_setting, consts.output_size_x)),
-                    ]
-                )
+                height = width
             else:
-                return VectorWrapper(
-                    [
-                        int(getattr(graph_setting, consts.output_size_x)),
-                        int(getattr(graph_setting, consts.output_size_y)),
-                    ]
-                )
-        prop_name = None
+                height = int(getattr(graph_setting, consts.output_size_y))
+            return VectorWrapper([width, height])
 
-        for i in sbs_graph["inputs"]:
-            if i["identifier"] == identifier:
-                prop_name = parser.uid_prop(i["uid"])
+        prop_name = self._find_prop(identifier)
         if prop_name is None:
             return False
         value = getattr(graph_setting, prop_name, None)
-        if isinstance(value, mathutils.Color) or isinstance(
-            value, bpy.types.bpy_prop_array
+        if isinstance(value, (mathutils.Color, mathutils.Vector)) or isinstance(
+                value, bpy.types.bpy_prop_array
         ):
             return VectorWrapper(value)
         if isinstance(value, str) and value.startswith("$NUM:"):

@@ -19,58 +19,38 @@ def ensure_graph_property_group(
     _anno_obj = {}
     prop_input_map = {}
 
-    def assign(obj_from: object, obj_to: typing.Dict, m_prop_name: str):
-        if getattr(obj_from, m_prop_name) is not None:
-            obj_to[m_prop_name] = getattr(obj_from, m_prop_name)
-
     for input_info in all_inputs:
-        (prop_type, prop_size) = consts.sbsar_type_to_property[input_info.type]
-        _anno_item = {}
-
-        prop_input_map[input_info.prop] = input_info
-        if prop_size is not None:
-            _anno_item["size"] = prop_size
-        assign(input_info, _anno_item, "default")
-        assign(input_info, _anno_item, "min")
-        assign(input_info, _anno_item, "max")
-        assign(input_info, _anno_item, "step")
-        if input_info.type == parser.sbsarlite.SBSARTypeEnum.INTEGER1:
-            if input_info.widget == "togglebutton":
-                prop_type = BoolProperty
-            if input_info.widget == "combobox" and input_info.combo_items is not None:
-                prop_type = EnumProperty
-                _anno_item["items"] = input_info.combo_items
-        if input_info.type == parser.sbsarlite.SBSARTypeEnum.IMAGE:
-            _anno_item["subtype"] = "FILE_PATH"
-        if input_info.type in [
-            parser.sbsarlite.SBSARTypeEnum.FLOAT3,
-            parser.sbsarlite.SBSARTypeEnum.FLOAT4,
-        ]:
-            if input_info.widget == "color":
-                _anno_item["min"] = 0
-                _anno_item["max"] = 1
-                _anno_item["subtype"] = "COLOR"
-
-        _anno_item["update"] = sbsar_input_updated_uid(input_info.uid)
         if input_info.identifier == "$outputsize":
             addon_prefs = preference.get_preferences()
             _anno_obj[consts.output_size_x] = EnumProperty(
                 items=consts.output_size_one_enum,
                 default=addon_prefs.output_size_x,
-                update=output_size_x_updated,
+                update=output_size_updated,
             )
             _anno_obj[consts.output_size_y] = EnumProperty(
-                items=consts.output_size_one_enum, default=addon_prefs.output_size_x
+                items=consts.output_size_one_enum,
+                default=(
+                    addon_prefs.output_size_x
+                    if addon_prefs.output_size_lock
+                    else addon_prefs.output_size_y
+                ),
+                update=output_size_updated,
             )
-
             _anno_obj[consts.output_size_lock] = BoolProperty(
-                default=addon_prefs.output_size_lock, update=output_size_x_updated
+                default=addon_prefs.output_size_lock, update=output_size_updated
             )
             _anno_obj[consts.update_when_sizing] = BoolProperty(
                 name="Update texture when change size", default=True
             )
-        else:
-            _anno_obj[input_info.prop] = prop_type(**_anno_item)
+            prop_input_map[input_info.prop] = input_info
+            continue
+
+        annotation = build_input_property(input_info)
+        if annotation is None:
+            # Unsupported input type (e.g. font), it can't be edited in Blender
+            continue
+        prop_input_map[input_info.prop] = input_info
+        _anno_obj[input_info.prop] = annotation
 
     def parse_output(_output: parser.sbsarlite.SbsarGraphOutputData):
         _anno_obj[formatting.sb_output_to_prop(_output.identifier)] = BoolProperty(
@@ -109,6 +89,97 @@ def ensure_graph_property_group(
     return clss_name, globalvar.graph_clss.get(clss_name)
 
 
+def build_property_kwargs(input_info: parser.sbsarlite.SbsarGraphInputData):
+    """Returns ``(property_function, keyword_arguments)`` for a sbsar input,
+    or ``(None, None)`` when the input type can't be represented in Blender."""
+    type_enum = parser.sbsarlite.SBSARTypeEnum
+    if input_info.type < 0 or input_info.type >= len(consts.sbsar_type_to_property):
+        return None, None
+    (prop_type, prop_size) = consts.sbsar_type_to_property[input_info.type]
+    if prop_type is None:
+        return None, None
+    kwargs = {}
+    if prop_size is not None:
+        kwargs["size"] = prop_size
+
+    is_toggle = input_info.type == type_enum.INTEGER1 and input_info.widget == "togglebutton"
+    is_combo = (
+            input_info.type == type_enum.INTEGER1
+            and input_info.widget == "combobox"
+            and input_info.combo_items
+    )
+    if is_toggle:
+        prop_type = BoolProperty
+        if input_info.default is not None:
+            kwargs["default"] = bool(input_info.default)
+    elif is_combo:
+        prop_type = EnumProperty
+        kwargs["items"] = input_info.combo_items
+        identifiers = [item[0] for item in input_info.combo_items]
+        if input_info.default in identifiers:
+            kwargs["default"] = input_info.default
+    else:
+        default = input_info.default
+        if default is not None:
+            if prop_size is not None:
+                if not isinstance(default, list):
+                    default = [default] * prop_size
+                default = (list(default) + [default[-1]] * prop_size)[:prop_size]
+            elif isinstance(default, list):
+                default = default[0]
+            kwargs["default"] = default
+        if input_info.type != type_enum.IMAGE and input_info.type != type_enum.STRING:
+            # A clamped slider can't go out of range, otherwise min/max are only slider hints.
+            min_key, max_key = ("min", "max") if input_info.clamp else ("soft_min", "soft_max")
+            if input_info.min is not None:
+                kwargs[min_key] = input_info.min
+            if input_info.max is not None:
+                kwargs[max_key] = input_info.max
+            if input_info.step is not None:
+                kwargs["step"] = int(input_info.step) if input_info.type >= type_enum.INTEGER1 else input_info.step
+    if input_info.type == type_enum.IMAGE:
+        kwargs["subtype"] = "FILE_PATH"
+    if input_info.type in (type_enum.FLOAT3, type_enum.FLOAT4) and input_info.widget == "color":
+        kwargs["min"] = 0.0
+        kwargs["max"] = 1.0
+        kwargs.pop("soft_min", None)
+        kwargs.pop("soft_max", None)
+        kwargs["subtype"] = "COLOR"
+    if input_info.label:
+        kwargs["name"] = input_info.label
+    return prop_type, kwargs
+
+
+def build_input_property(input_info: parser.sbsarlite.SbsarGraphInputData):
+    prop_type, kwargs = build_property_kwargs(input_info)
+    if prop_type is None:
+        return None
+    kwargs["update"] = sbsar_input_updated_uid(input_info.uid)
+    return prop_type(**kwargs)
+
+
+def unregister_all():
+    """Unregister every dynamically generated panel and property group class."""
+    for clss in reversed(globalvar.sub_panel_clss_list):
+        try:
+            bpy.utils.unregister_class(clss)
+        except RuntimeError:
+            pass
+    globalvar.sub_panel_clss_list.clear()
+    for clss_name, class_info in list(globalvar.graph_clss.items()):
+        if hasattr(bpy.types.Material, clss_name):
+            try:
+                delattr(bpy.types.Material, clss_name)
+            except (AttributeError, RuntimeError):
+                pass
+        try:
+            bpy.utils.unregister_class(class_info.clss)
+        except RuntimeError:
+            pass
+    globalvar.graph_clss.clear()
+    globalvar.eval_delegate_map.clear()
+
+
 def sbsar_input_updated_uid(input_id: str):
     def fn(_, context):
         if (
@@ -129,17 +200,19 @@ def sbsar_output_updated_name(sbs_id: str):
     return sbsar_output_updated
 
 
-def output_size_x_updated(self, context):
+def output_size_updated(self, context):
     if getattr(self, consts.output_size_lock) and getattr(
             self, consts.output_size_y
     ) != getattr(self, consts.output_size_x):
+        # Triggers this callback again, the second call does the rendering
         setattr(self, consts.output_size_y, getattr(self, consts.output_size_x))
-        if getattr(self, consts.update_when_sizing):
-            if (
-                    props.get_scene_setting(context).live_update
-                    and not globalvar.applying_preset
-            ):
-                bpy.ops.sublender.render_texture_async()
+        return
+    if getattr(self, consts.update_when_sizing):
+        if (
+                props.get_scene_setting(context).live_update
+                and not globalvar.applying_preset
+        ):
+            bpy.ops.sublender.render_texture_async()
 
 
 def generate_sub_panel(

@@ -1,13 +1,10 @@
 import os
+import shutil
 import tempfile
 import typing
-import xml
 from collections import OrderedDict
 from dataclasses import dataclass
 from enum import Enum, IntEnum
-
-import py7zr
-import xmltodict
 
 from .. import parser
 
@@ -97,18 +94,35 @@ class SbsarPackageData:
     asmuid: str
 
 
+def _as_list(value) -> list:
+    """xmltodict gives a dict for a single child element, a list for several and
+    nothing at all for none. Normalize all three cases to a list."""
+    if value is None:
+        return []
+    if isinstance(value, list):
+        return value
+    return [value]
+
+
+def _children(container, tag: str) -> list:
+    if not container:
+        return []
+    return _as_list(container.get(tag))
+
+
+def _widget_is(widget, expected: SBSARWidgetEnum) -> bool:
+    if isinstance(widget, SBSARWidgetEnum):
+        return widget is expected
+    return widget == expected.value
+
+
 def parse_sbsar_raw(raw: OrderedDict) -> SbsarPackageData:
-    xml_graphs = raw["sbsdescription"]["graphs"]
-    parsed_sbsar: SbsarPackageData = SbsarPackageData(graphs=[], asmuid=raw["sbsdescription"]["@asmuid"])
-    graph_count = int(xml_graphs["@count"])
-    if graph_count > 1:
-        graph_list = xml_graphs["graph"]
-    else:
-        graph_list = [xml_graphs["graph"]]
-    for i in range(graph_count):
-        if graph_list[i].get("@hideInLibrary") == "on":
+    description = raw["sbsdescription"]
+    parsed_sbsar: SbsarPackageData = SbsarPackageData(graphs=[], asmuid=description.get("@asmuid", ""))
+    for graph in _children(description.get("graphs"), "graph"):
+        if graph.get("@hideInLibrary") == "on":
             continue
-        parsed_sbsar.graphs.append(parse_graph(graph_list[i]))
+        parsed_sbsar.graphs.append(parse_graph(graph))
     return parsed_sbsar
 
 
@@ -126,47 +140,25 @@ def parse_graph(raw: OrderedDict) -> SbsarGraphData:
     if parsed_graph.category is not None:
         parsed_graph.category = parsed_graph.category.split("/")[-1]
 
-    xml_inputs = raw["inputs"]
-    input_count = int(xml_inputs["@count"])
+    for raw_input in _children(raw.get("inputs"), "input"):
+        parsed_graph.inputs.append(parse_input(raw_input))
 
-    if input_count > 1:
-        raw_input_list = xml_inputs["input"]
-    else:
-        raw_input_list = [xml_inputs["input"]]
-    for i in range(input_count):
-        parsed_graph.inputs.append(parse_input(raw_input_list[i]))
+    for raw_output in _children(raw.get("outputs"), "output"):
+        parsed_graph.outputs.append(parse_output(raw_output))
 
-    xml_outputs = raw["outputs"]
-    output_count = int(xml_outputs["@count"])
-    if output_count > 1:
-        raw_output_list = xml_outputs["output"]
-    else:
-        raw_output_list = [xml_outputs["output"]]
-    for i in range(output_count):
-        parsed_graph.outputs.append(parse_output(raw_output_list[i]))
-    xml_presets: OrderedDict | None = raw.get("sbspresets", None)
-    if xml_presets is not None:
-        presets_count = int(xml_presets["@count"])
-        if presets_count > 0:
-            if presets_count > 1:
-                raw_preset_list = xml_presets["sbspreset"]
-            else:
-                raw_preset_list = [xml_presets["sbspreset"]]
-            for i in range(presets_count):
-                preset_name, preset = parse_preset(raw_preset_list[i])
-                parsed_graph.presets[preset_name] = preset
+    for raw_preset in _children(raw.get("sbspresets"), "sbspreset"):
+        preset_name, preset = parse_preset(raw_preset)
+        parsed_graph.presets[preset_name] = preset
     return parsed_graph
 
 
 def parse_preset(raw: OrderedDict) -> typing.Tuple[str, SbsarGraphPresetData]:
+    preset_name = raw.get("@label") or "No Preset Name"
     preset = SbsarGraphPresetData(
-        preset_name=raw.get("@label", "No Preset Name"),
+        preset_name=preset_name,
         inputs=[],
     )
-    inputs: typing.Any = raw.get("presetinput")
-    if not isinstance(inputs, list):
-        inputs = [inputs]
-    for p_input in inputs:
+    for p_input in _as_list(raw.get("presetinput")):
         input_info = SbsarPresetInputData(
             identifier=p_input.get("@identifier"),
             type=int(p_input.get("@type")),
@@ -175,22 +167,19 @@ def parse_preset(raw: OrderedDict) -> typing.Tuple[str, SbsarGraphPresetData]:
             value=p_input.get("@value"),
         )
         preset.inputs.append(input_info)
-    return raw.get("@label", "No Label"), preset
+    return preset_name, preset
 
 
 def parse_output(raw: OrderedDict) -> SbsarGraphOutputData:
+    output_gui = raw.get("outputgui") or {}
     parsed_output = SbsarGraphOutputData(
         identifier=raw["@identifier"],
         uid=raw["@uid"],
-        label=raw["outputgui"]["@label"],
+        label=output_gui.get("@label") or raw["@identifier"],
         usages=[],
     )
-    if raw["outputgui"]["channels"] is not None:
-        if isinstance(raw["outputgui"]["channels"]["channel"], list):
-            channels = raw["outputgui"]["channels"]["channel"]
-        else:
-            channels = [raw["outputgui"]["channels"]["channel"]]
-        for channel in channels:
+    for channel in _children(output_gui.get("channels"), "channel"):
+        if channel.get("@names"):
             parsed_output.usages.append(channel["@names"])
 
     return parsed_output
@@ -239,7 +228,7 @@ def parse_gui(raw: OrderedDict, type_num: int, parsed_input: SbsarGraphInputData
     parsed_input.visibleIf = raw.get("@visibleif")
     parsed_input.group = raw.get("@group")
 
-    if parsed_input.widget == SBSARWidgetEnum.slider:
+    if _widget_is(parsed_input.widget, SBSARWidgetEnum.slider):
         guislider: typing.Optional[typing.Dict] = raw.get("guislider")
         if guislider is not None:
             if guislider.get("@min"):
@@ -254,6 +243,8 @@ def parse_gui(raw: OrderedDict, type_num: int, parsed_input: SbsarGraphInputData
 
             if guislider.get("@step"):
                 parsed_input.step = parse_str_value(guislider["@step"], type_num)
+                if isinstance(parsed_input.step, list):
+                    parsed_input.step = parsed_input.step[0]
                 if type_num < SBSARTypeEnum.INTEGER1:
                     if parsed_input.step:
                         parsed_input.step = parsed_input.step * 100
@@ -266,60 +257,75 @@ def parse_gui(raw: OrderedDict, type_num: int, parsed_input: SbsarGraphInputData
             # parsed_input['label1'] = raw.get('guislider').get('@label1')
             # parsed_input['label2'] = raw.get('guislider').get('@label2')
             # parsed_input['label3'] = raw.get('guislider').get('@label3')
-    elif parsed_input.widget == SBSARWidgetEnum.togglebutton:
+    elif _widget_is(parsed_input.widget, SBSARWidgetEnum.togglebutton):
         guibutton: typing.Optional[typing.Dict] = raw.get("guibutton")
         if guibutton is not None:
             parsed_input.label0 = guibutton.get("@label0")
             parsed_input.label1 = guibutton.get("@label1")
-    elif parsed_input.widget == SBSARWidgetEnum.combobox:
-        if raw.get("guicombobox") is not None:
-            parsed_input.combo_items = list(
-                map(lambda raw_combobox_item: (
-                    "$NUM:{0}".format(raw_combobox_item.get("@value")),
-                    raw_combobox_item.get("@text"),
-                    raw_combobox_item.get("@text"),
-                ), raw["guicombobox"].get("guicomboboxitem"))
+    elif _widget_is(parsed_input.widget, SBSARWidgetEnum.combobox):
+        combo_items = [
+            (
+                "$NUM:{0}".format(raw_combobox_item.get("@value")),
+                raw_combobox_item.get("@text") or "",
+                raw_combobox_item.get("@text") or "",
             )
+            for raw_combobox_item in _children(raw.get("guicombobox"), "guicomboboxitem")
+        ]
+        if combo_items:
+            parsed_input.combo_items = combo_items
             if parsed_input.default is not None:
                 parsed_input.default = "$NUM:{0}".format(parsed_input.default)
 
 
 def parse_str_value(raw_str: str, type_num: int) -> SbsarValueType:
-    if type_num < 4:
-        parsed = [float(value) for value in raw_str.split(",")]
-        if len(parsed) == 1:
-            return parsed[0]
-        return parsed
-    elif type_num == 4 or type_num > 7:
-        parsed = [int(value) for value in raw_str.split(",")]
-        if len(parsed) == 1:
-            return parsed[0]
-        return parsed
+    if type_num < SBSARTypeEnum.INTEGER1:
+        convert = float
+    elif type_num == SBSARTypeEnum.INTEGER1 or type_num > SBSARTypeEnum.FONT:
+        convert = int
+    else:
+        return raw_str
+    parts = [value.strip() for value in str(raw_str).split(",") if value.strip() != ""]
+    if not parts:
+        return None
+    if convert is int:
+        # Some packages store integers as "1.0"
+        parsed = [int(float(value)) for value in parts]
+    else:
+        parsed = [float(value) for value in parts]
+    if len(parsed) == 1:
+        return parsed[0]
+    return parsed
 
-    return raw_str
+
+def parse_xml_string(raw_xml_str: str) -> SbsarPackageData:
+    import xml.parsers.expat
+
+    import xmltodict
+
+    try:
+        raw_sbs_xml = xmltodict.parse(raw_xml_str)
+    except xml.parsers.expat.ExpatError as e:
+        raise ValueError("Failed to parse sbsar description xml: {}".format(e)) from None
+    return parse_sbsar_raw(raw_sbs_xml)
 
 
 def parse_doc(file_path: str) -> SbsarPackageData | None:
-    archive = py7zr.SevenZipFile(file_path, mode="r")
-    allfiles = archive.getnames()
-    sbsar_xml_path = None
-    unzip_dir = os.path.join(
-        tempfile.gettempdir(), "sublender", os.path.basename(file_path)
-    )
-    for file_name in allfiles:
-        if file_name.endswith("xml"):
-            sbsar_xml_path = os.path.join(unzip_dir, file_name)
-            archive.extract(unzip_dir, targets=[file_name])
-    if sbsar_xml_path is not None:
-        # https://stackoverflow.com/a/16375153
-        with open(sbsar_xml_path, "r") as f:
-            raw_xml_str = f.read()
-            try:
-                raw_sbs_xml = xmltodict.parse(raw_xml_str)
-            except xml.parsers.expat.ExpatError as e:
-                e.with_traceback(None)
-                raise Exception(
-                    "Failed to parsed file {} as it's empty".format(sbsar_xml_path)
-                )
-        return parse_sbsar_raw(raw_sbs_xml)
-    return None
+    import py7zr
+
+    with py7zr.SevenZipFile(file_path, mode="r") as archive:
+        xml_names = [name for name in archive.getnames() if name.lower().endswith(".xml")]
+        if not xml_names:
+            return None
+        # Only the package description is needed, it is the first xml in the archive.
+        xml_name = xml_names[0]
+        unzip_dir = tempfile.mkdtemp(prefix="sublender_")
+        try:
+            archive.extract(unzip_dir, targets=[xml_name])
+            # The xml is always UTF-8, never rely on the platform default encoding (cp1252 on Windows).
+            with open(os.path.join(unzip_dir, xml_name), "r", encoding="utf-8") as f:
+                raw_xml_str = f.read()
+        finally:
+            shutil.rmtree(unzip_dir, ignore_errors=True)
+    if raw_xml_str.strip() == "":
+        raise ValueError("Description xml of {} is empty".format(file_path))
+    return parse_xml_string(raw_xml_str)
