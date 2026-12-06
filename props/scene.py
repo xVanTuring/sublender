@@ -2,7 +2,7 @@ import bpy
 from bpy.props import StringProperty, BoolProperty, EnumProperty
 
 from .material import get_material_sublender
-from .enum_index_helper import get_idx, set_idx
+from .enum_index_helper import get_idx, set_idx, index_property
 from .. import globalvar
 
 
@@ -50,9 +50,10 @@ def init_instance_of_graph(self):
         if not (m_sublender is not None and m_sublender.graph_url == active_graph):
             continue
         mat_name = material.name
-        material.preview_ensure()
+        preview = material.preview_ensure()
+        icon_id = preview.icon_id if preview is not None else 0
         globalvar.instance_of_graph.append(
-            (mat_name, mat_name, mat_name, material.preview.icon_id, i)
+            (mat_name, mat_name, mat_name, icon_id, i)
         )
         i += 1
 
@@ -86,8 +87,11 @@ def build_instance_list_of_object(context):
         mat_setting = mat.sublender
         if mat_setting.package_path != "" and mat_setting.graph_url != "":
             mat_name = mat.name
+            # preview is None until it has been generated once
+            preview = mat.preview or mat.preview_ensure()
+            icon_id = preview.icon_id if preview is not None else 0
             instance_list_of_object.append(
-                (mat_name, mat_name, mat_name, mat.preview.icon_id, i)
+                (mat_name, mat_name, mat_name, icon_id, i)
             )
 
 
@@ -126,6 +130,9 @@ class SublenderSetting(bpy.types.PropertyGroup):
         get=get_idx(instance_list_of_object, "object_active_instance"),
         set=set_idx("object_active_instance"),
     )
+    active_graph_index: index_property("active_graph")
+    active_instance_index: index_property("active_instance")
+    object_active_instance_index: index_property("object_active_instance")
     catch_undo: BoolProperty(
         name="Catch Undo", default=False, description="Render texture after undo/redo"
     )

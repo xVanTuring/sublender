@@ -113,16 +113,6 @@
             ]
         },
         {
-            "type": "ShaderNodeTexCoord",
-            "name": "Texture Coordinate",
-            "label": "Texture Coordinate",
-            "hide": false,
-            "location": [
-                -1079,
-                120
-            ]
-        },
-        {
             "type": "ShaderNodeMapping",
             "name": "Mapping",
             "label": "Mapping",

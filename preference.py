@@ -41,7 +41,7 @@ class SublenderPreferences(bpy.types.AddonPreferences):
     bl_idname = __package__
 
     output_size_x: EnumProperty(
-        name="Width", items=consts.output_size_one_enum, default="8"
+        name="Width", items=consts.output_size_one_enum, default="8", update=output_size_x_updated
     )
     output_size_y: EnumProperty(
         name="Height", items=consts.output_size_one_enum, default="8"
@@ -160,8 +160,12 @@ class SublenderPreferences(bpy.types.AddonPreferences):
         layout.label(text="This is a free software at: https://github.com/xVanTuring/sublender")
 
 
+ADDON_PACKAGE = __package__
+
+
 def get_preferences() -> SublenderPreferences:
-    return bpy.context.preferences.addons["sublender"].preferences
+    # The package name is "sublender" for a legacy add-on and "bl_ext.<repo>.sublender" for an extension
+    return bpy.context.preferences.addons[ADDON_PACKAGE].preferences
 
 
 def register():
