@@ -6,7 +6,7 @@ import bpy
 from bpy.props import StringProperty, BoolProperty
 
 from .texture_render_base import RenderTextureBase
-from .. import utils, async_loop, preference
+from .. import utils, async_loop, preference, globalvar
 from ..props.scene import get_scene_setting, ImportingGraphItem
 
 log = logging.getLogger(__name__)
@@ -65,13 +65,24 @@ class SublenderOTRenderTexture(
 
     async def _update_texture(self, _):
         preferences = preference.get_preferences()
+        input_ids = {self.input_id}
 
         if self.texture_name == "":
+            # Debounce: every change of a parameter starts this operator, only the last request
+            # within render_delay renders, with the inputs changed by all of them.
+            key = self.material_name
+            request_id = globalvar.render_request_counter.get(key, 0) + 1
+            globalvar.render_request_counter[key] = request_id
+            globalvar.render_pending_inputs.setdefault(key, set()).add(self.input_id)
             await asyncio.sleep(preferences.render_delay)
+            if globalvar.render_request_counter.get(key) != request_id:
+                return
+            input_ids = globalvar.render_pending_inputs.pop(key, {self.input_id})
+
         self.report({"INFO"}, "Starting Render")
         start = datetime.datetime.now()
 
-        await self.do_update_texture(preferences, self.texture_name, self.input_id)
+        await self.do_update_texture(preferences, self.texture_name, input_ids)
         end = datetime.datetime.now()
         self.report(
             {"INFO"},
@@ -88,9 +99,11 @@ class SublenderOTRenderTexture(
                 await self._import_graph(context)
             else:
                 await self._update_texture(context)
-        except TypeError as e:
-            print(e)
-            print(traceback.format_exc())
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001 - report every failure instead of failing silently
+            log.error("Rendering failed: %s\n%s", e, traceback.format_exc())
+            self.report({"ERROR"}, "Rendering failed: {}".format(e))
 
     async def async_execute(self, context):
         await self.render_texture_async(context)

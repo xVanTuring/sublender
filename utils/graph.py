@@ -24,6 +24,8 @@ def find_active_graph(context) -> typing.Tuple[typing.Any | None, str | None]:
             return None, None
         mat_name = get_scene_setting(context).object_active_instance
         active_mat = bpy.data.materials.get(mat_name, None)
+        if active_mat is None:
+            return None, None
         return active_mat, active_mat.sublender.graph_url
 
     mats = bpy.data.materials

@@ -39,6 +39,11 @@ task_id = 0
 queue: asyncio.Queue = asyncio.Queue()
 consumer_started = False
 
+# Debounce state of live texture updates, keyed by material name:
+# the latest request number and the input uids changed since the last render ("" means everything).
+render_request_counter: typing.Dict[str, int] = {}
+render_pending_inputs: typing.Dict[str, typing.Set[str]] = {}
+
 version = (0, 0, 0)
 
 
@@ -50,3 +55,6 @@ def clear():
     file_existence_dict.clear()
     graph_enum.clear()
     instance_of_graph.clear()
+    eval_delegate_map.clear()
+    render_request_counter.clear()
+    render_pending_inputs.clear()

@@ -30,6 +30,10 @@ def reset_material(material):
     clss_name = formatting.gen_clss_name(material.sublender.graph_url)
     graph_setting = getattr(material, clss_name)
     clss_info = globalvar.graph_clss.get(clss_name)
+    if clss_info is None:
+        return
     for p_input in clss_info.input:
-        if p_input.identifier != "$outputsize" and p_input.identifier != "$randomseed":
+        if p_input.identifier in ("$outputsize", "$randomseed"):
+            continue
+        if hasattr(graph_setting, p_input.prop):
             graph_setting.property_unset(p_input.prop)

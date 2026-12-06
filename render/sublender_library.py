@@ -1,5 +1,6 @@
 import asyncio
 import json
+import logging
 import os
 import pathlib
 import shutil
@@ -11,17 +12,61 @@ from bpy.utils import previews
 
 from .. import async_loop, utils, parser, globalvar, consts, preference, property_group, formatting
 
+log = logging.getLogger(__name__)
+
 default_usage_list = ["baseColor", "metallic", "roughness", "normal"]
+
+
+def eevee_engine_id() -> str:
+    """Identifier of the EEVEE render engine of the running Blender.
+
+    It is ``BLENDER_EEVEE`` before 4.2 and since 5.0, ``BLENDER_EEVEE_NEXT`` from 4.2 to 4.5.
+    """
+    try:
+        engines = {
+            item.identifier
+            for item in bpy.types.RenderSettings.bl_rna.properties["engine"].enum_items
+        }
+    except (AttributeError, KeyError):
+        engines = set()
+    if "BLENDER_EEVEE_NEXT" in engines:
+        return "BLENDER_EEVEE_NEXT"
+    if "BLENDER_EEVEE" in engines:
+        return "BLENDER_EEVEE"
+    # enum_items of the engine property may only list the registered engines, fall back to the version
+    if (4, 2, 0) <= bpy.app.version < (5, 0, 0):
+        return "BLENDER_EEVEE_NEXT"
+    return "BLENDER_EEVEE"
+
+
+def preset_inputs_to_dicts(preset_inputs) -> list:
+    """Convert parsed preset inputs (dataclasses) into the json friendly format stored in the library."""
+    values = []
+    for p_input in preset_inputs:
+        if isinstance(p_input, dict):
+            values.append(p_input)
+            continue
+        values.append(
+            {
+                "identifier": p_input.identifier,
+                "value": p_input.value,
+                "type": int(p_input.type),
+                "prop": p_input.prop,
+            }
+        )
+    return values
 
 
 def generate_cmd_list(
         context, target_dir: str, package_path, graph_url, preset_params=None
 ):
     param_list = ["render", "--input", package_path, "--input-graph", graph_url]
-    if preset_params is None:
+    preset_params = preset_params or []
+    if not any(p["identifier"] == "$outputsize" for p in preset_params):
+        # Previews are always 512x512, never the (possibly huge) default size of the package
         param_list.append("--set-value")
         param_list.append("$outputsize@9,9")
-    else:
+    if preset_params:
         for p in preset_params:
             is_image = p["type"] == parser.sbsarlite.SBSARTypeEnum.IMAGE
             if is_image:
@@ -34,26 +79,11 @@ def generate_cmd_list(
     pathlib.Path(target_dir).mkdir(parents=True, exist_ok=True)
     param_list.append(target_dir)
 
-    engine_value = preference.get_preferences().engine_enum
-    if engine_value != "$default$":
-        if engine_value != consts.CUSTOM:
-            param_list.append("--engine")
-            param_list.append(engine_value)
-            print("Render engine is {0}".format(engine_value))
-        else:
-            custom_value = context.preferences.addons[
-                "sublender"
-            ].preferences.custom_engine
-            if custom_value != "":
-                param_list.append("--engine")
-                param_list.append(custom_value)
-                print("Render engine is {0}".format(custom_value))
-    else:
-        print("Use Default Engine")
+    from . import command_line
 
-    memory_budget = preference.get_preferences().memory_budget
-    param_list.append("--memory-budget")
-    param_list.append("{0}".format(memory_budget))
+    preferences = preference.get_preferences()
+    command_line.handle_render_engine(param_list, preferences)
+    command_line.handle_memory(preferences.memory_budget, param_list)
     return param_list
 
 
@@ -82,15 +112,20 @@ class SublenderOTRenderPreviewAsync(
         return async_loop.AsyncModalOperatorMixin.invoke(self, context, event)
 
     async def render_map(self, cmd_list: List[str]):
-        sbs_render_path = bpy.context.preferences.addons[
-            "sublender"
-        ].preferences.sbs_render
+        sbs_render_path = preference.get_preferences().sbs_render
         await self.run_async(sbs_render_path, cmd_list)
 
     async def render_graph(
             self, package_path, param_list, pkg_url, is_preset=False, category=""
     ):
         package_info = globalvar.sbsar_dict.get(package_path)
+        if package_info is None:
+            from .. import sbsar_import
+
+            package_info = await sbsar_import.load_sbsar_to_dict_async(package_path, self.report)
+        if package_info is None:
+            self.report({"ERROR"}, "Unable to load package {}".format(package_path))
+            return None, None
         current_graph: parser.sbsarlite.SbsarGraphData | None = None
         build_list = []
         for graph in package_info.graphs:
@@ -102,6 +137,9 @@ class SublenderOTRenderPreviewAsync(
                     if usage in default_usage_list:
                         build_list.append((output_usage_dict[usage][0], usage))
                 break
+        if current_graph is None:
+            self.report({"ERROR"}, "Graph {} is not found in {}".format(pkg_url, package_path))
+            return None, None
         label = ""
         if not is_preset:
             label = current_graph.label
@@ -143,35 +181,33 @@ class SublenderOTRenderPreviewAsync(
                     consts.sublender_template_invert_file
                 )
 
+        sublender_preview_img_file = get_sublender_library_render_dir("out1.png")
+        if os.path.exists(sublender_preview_img_file):
+            # Never pick up the preview of the previous material if this rendering fails
+            os.remove(sublender_preview_img_file)
         preview_cmd = [
             "-b",
             blender_file,
             "-o",
             get_sublender_library_render_dir("out#.png"),
             "-E",
+            eevee_engine_id() if self.engine == "eevee" else "CYCLES",
+            "-f",
+            "1",
         ]
-
-        if self.engine == "eevee":
-            # if blender >= 4.2 use BLENDER_EEVEE_NEXT
-            if bpy.app.version >= (4, 2, 0):
-                preview_cmd.append("BLENDER_EEVEE_NEXT")
-            else:
-                preview_cmd.append("BLENDER_EEVEE")
-        else:
-            preview_cmd.append("CYCLES")
-        preview_cmd.append("-f")
-        preview_cmd.append("1")
         await self.run_async(bpy.app.binary_path, preview_cmd)
-        sublender_preview_img_file = get_sublender_library_render_dir("out1.png")
+        if not os.path.exists(sublender_preview_img_file):
+            self.report({"ERROR"}, "Failed to render the preview of {}".format(pkg_url))
+            return None, None
         if not is_preset:
             preview_folder = pathlib.Path(
                 get_sublender_library_dir(), uu_key, "default"
             )
             preview_folder.mkdir(parents=True, exist_ok=True)
-            copied_img = shutil.copy(
+            copied_img = str(shutil.copy(
                 sublender_preview_img_file, os.path.join(preview_folder, "preview.png")
-            )
-            copied_sbsar = shutil.copy(package_path, preview_folder.parent.resolve())
+            ))
+            copied_sbsar = str(shutil.copy(package_path, str(preview_folder.parent.resolve())))
             globalvar.library["materials"][uu_key] = {
                 "label": label,
                 "sbsar_path": copied_sbsar,
@@ -187,8 +223,9 @@ class SublenderOTRenderPreviewAsync(
                 get_sublender_library_dir(), uu_key, self.preset_name
             )
             preview_folder.mkdir(parents=True, exist_ok=True)
-            copied_img = shutil.copy(
-                sublender_preview_img_file, preview_folder.joinpath("preview.png")
+            # shutil.copy returns a Path when given one, which can't be stored in json
+            copied_img = str(
+                shutil.copy(sublender_preview_img_file, str(preview_folder.joinpath("preview.png")))
             )
             if globalvar.preview_collections.get(copied_img) is not None:
                 del globalvar.preview_collections[copied_img]
@@ -201,11 +238,19 @@ class SublenderOTRenderPreviewAsync(
         return uu_key, current_graph
 
     async def run_async(self, exec_path: str, cmd_list: List[str]):
+        # Never PIPE stdout without reading it: the child blocks once the pipe buffer is full.
         process = await asyncio.create_subprocess_exec(
-            exec_path, *cmd_list, stdout=asyncio.subprocess.PIPE
+            exec_path, *cmd_list, stdout=asyncio.subprocess.DEVNULL
         )
         self.process_list.append(process)
-        await process.wait()
+        try:
+            await process.wait()
+        finally:
+            if process in self.process_list:
+                self.process_list.remove(process)
+        if process.returncode != 0:
+            log.warning("%s exited with code %s", exec_path, process.returncode)
+        return process.returncode
 
     async def async_execute(self, context):
         ensure_library()
@@ -230,55 +275,47 @@ class SublenderOTRenderPreviewAsync(
             if globalvar.consumer_started:
                 return
             globalvar.consumer_started = True
-            while True:
-                if globalvar.queue.empty():
-                    globalvar.consumer_started = False
-                    break
-                importing_graph_list = await globalvar.queue.get()
-                for importing_graph in importing_graph_list:
-                    package_path = importing_graph["package_path"]
-                    param_list = generate_cmd_list(
-                        context, target_dir, package_path, importing_graph["graph_url"]
-                    )
-                    category = importing_graph["category"]
-                    graph_url = importing_graph["graph_url"]
-                    uu_key, current_graph = await self.render_graph(
-                        package_path, param_list, graph_url, category=category
-                    )
-                    if uu_key is None or current_graph is None:
-                        return
+            try:
+                while not globalvar.queue.empty():
+                    importing_graph_list = await globalvar.queue.get()
+                    for importing_graph in importing_graph_list:
+                        await self.import_graph_to_library(context, target_dir, importing_graph)
+                    utils.refresh_panel(context)
+            finally:
+                # Must always be reset, otherwise no other package can be imported until restart
+                globalvar.consumer_started = False
 
-                    for preset_name in importing_graph["presets"]:
-                        self.preset_name = preset_name
-                        self.library_uid = uu_key
-                        preset_params = current_graph["presets"].get(preset_name)[
-                            "inputs"
-                        ]
-                        globalvar.library["materials"].get(uu_key)["presets"][
-                            preset_name
-                        ] = {
-                            "name": preset_name,
-                            "values": preset_params,
-                            "preview": "",
-                        }
-                        param_list = generate_cmd_list(
-                            context,
-                            target_dir,
-                            package_path,
-                            graph_url,
-                            preset_params=preset_params,
-                        )
-                        self.report({"INFO"}, "Importing Preset {}".format(preset_name))
-                        await self.render_graph(
-                            package_path, param_list, graph_url, is_preset=True
-                        )
-                # end = datetime.datetime.now()
-                # https://blender.stackexchange.com/a/30613
-                for region in context.area.regions:
-                    if region.type == "UI":
-                        region.tag_redraw()
-                        break
-                # self.report({"INFO"}, "Render Done! Time spent: {0}s.".format((end - start).total_seconds()))
+    async def import_graph_to_library(self, context, target_dir: str, importing_graph: dict):
+        package_path = importing_graph["package_path"]
+        graph_url = importing_graph["graph_url"]
+        param_list = generate_cmd_list(context, target_dir, package_path, graph_url)
+        uu_key, current_graph = await self.render_graph(
+            package_path, param_list, graph_url, category=importing_graph["category"]
+        )
+        if uu_key is None or current_graph is None:
+            return
+
+        for preset_name in importing_graph["presets"]:
+            preset = current_graph.presets.get(preset_name)
+            if preset is None:
+                continue
+            self.preset_name = preset_name
+            self.library_uid = uu_key
+            preset_params = preset_inputs_to_dicts(preset.inputs)
+            globalvar.library["materials"][uu_key]["presets"][preset_name] = {
+                "name": preset_name,
+                "values": preset_params,
+                "preview": "",
+            }
+            param_list = generate_cmd_list(
+                context,
+                target_dir,
+                package_path,
+                graph_url,
+                preset_params=preset_params,
+            )
+            self.report({"INFO"}, "Importing Preset {}".format(preset_name))
+            await self.render_graph(package_path, param_list, graph_url, is_preset=True)
 
 
 class SublenderOTRemoveMaterial(bpy.types.Operator):
@@ -286,24 +323,29 @@ class SublenderOTRemoveMaterial(bpy.types.Operator):
     bl_label = "Remove"
     bl_description = "Remove selected material"
 
+    @classmethod
+    def poll(cls, context):
+        return context.scene.sublender_library.active_material in globalvar.library["materials"]
+
     def execute(self, context):
         library_preference = context.scene.sublender_library
-        prev_category = library_preference.categories
         active_material = library_preference.active_material
+        if active_material not in globalvar.library["materials"]:
+            return {"CANCELLED"}
         del globalvar.library["materials"][active_material]
         sync_library()
         generate_preview()
-        if prev_category != library_preference.categories:
-            # Last material in that material had been removed, reset to All
+        # Category of the removed material may be empty now, fall back to All
+        if len(globalvar.library_category_material_map.get(library_preference.categories, [])) == 0:
             library_preference.categories = "$ALL$"
-        # Check Material index existence, reset to first
         current_mat_list = globalvar.library_category_material_map.get(
             library_preference.categories, []
         )
-        library_len = len(current_mat_list)
-        if 0 < library_len <= context.scene["sublender_library"]["active_material"]:
-            context.scene.sublender_library.active_material = current_mat_list[0][0]
-        shutil.rmtree(os.path.join(get_sublender_library_dir(), active_material))
+        if len(current_mat_list) > 0:
+            library_preference.active_material = current_mat_list[0][0]
+        material_dir = os.path.join(get_sublender_library_dir(), active_material)
+        if os.path.isdir(material_dir):
+            shutil.rmtree(material_dir, ignore_errors=True)
         return {"FINISHED"}
 
 
@@ -318,8 +360,13 @@ class SublenderOTSaveAsPreset(bpy.types.Operator):
     def invoke(self, context, _):
         wm = context.window_manager
         mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            return {"CANCELLED"}
         self.library_uid = mat.sublender.library_uid
         graph_source = globalvar.library["materials"].get(self.library_uid)
+        if graph_source is None:
+            self.report({"WARNING"}, "Material is not in the library")
+            return {"CANCELLED"}
 
         temp_name = "Preset"
         self.preset_name = safe_name(temp_name, graph_source["presets"].keys())
@@ -353,14 +400,18 @@ class SublenderOTApplyPreset(bpy.types.Operator):
         current_material = utils.find_active_material(context)
         library_properties = context.scene.sublender_library
         active_material = library_properties.active_material
+        if current_material is None:
+            return {"CANCELLED"}
         active_preset_name = "$DEFAULT$"
-        if len(globalvar.library_material_preset_map.get(active_material)) > 0:
+        if len(globalvar.library_material_preset_map.get(active_material, [])) > 0:
             active_preset_name = library_properties.material_preset
         globalvar.applying_preset = True
-        utils.reset_material(current_material)
-        if active_preset_name != "$DEFAULT$":
-            utils.apply_preset(current_material, active_preset_name)
-        globalvar.applying_preset = False
+        try:
+            utils.reset_material(current_material)
+            if active_preset_name != "$DEFAULT$":
+                utils.apply_preset(current_material, active_preset_name)
+        finally:
+            globalvar.applying_preset = False
         # Manually update
         bpy.ops.sublender.render_texture_async()
         return {"FINISHED"}
@@ -375,8 +426,8 @@ class SublenderOTSaveToPreset(bpy.types.Operator):
         current_material = utils.find_active_material(context)
         library_properties = context.scene.sublender_library
         active_material = library_properties.active_material
-        if len(globalvar.library_material_preset_map.get(active_material)) == 0:
-            return
+        if current_material is None or len(globalvar.library_material_preset_map.get(active_material, [])) == 0:
+            return {"CANCELLED"}
         active_preset_name = library_properties.material_preset
         bpy.ops.sublender.save_as_preset(
             material_name=current_material.name, preset_name=active_preset_name
@@ -390,74 +441,47 @@ class SublenderOTReleaseLibraryTemplate(bpy.types.Operator):
     bl_description = "Release Library Template"
 
     def execute(self, _):
-        old_version = bpy.context.preferences.addons[
-            "sublender"
-        ].preferences.old_version_of_template
+        old_version = preference.get_preferences().old_version_of_template
         ensure_template_render_env(old=old_version, force=True)
         return {"FINISHED"}
 
 
 def safe_name(name: str, exists):
-    for existed_name in exists:
-        if existed_name == name:
-            try:
-                base, suffix = name.rsplit(".", 1)
-                num = int(suffix, 10)
-                name = base + "." + "%03d" % (num + 1)
-            except ValueError:
-                name = name + ".001"
-    return name
+    return formatting.unique_name(name, set(exists))
 
 
 def generate_preset(preset_name: str, material_name: str):
+    from . import command_line
+
     material_inst = bpy.data.materials.get(material_name)
     m_sublender = material_inst.sublender
     clss_name = formatting.gen_clss_name(m_sublender.graph_url)
 
     clss_info = globalvar.graph_clss.get(clss_name)
-    input_list = clss_info.input
     graph_setting = getattr(material_inst, clss_name)
     preset_parameters = []
-    for input_info in input_list:
-        if (
-                input_info.identifier != "$outputsize"
-                and input_info.identifier != "$randomseed"
-        ):
-            is_image = input_info.type == 5
-            value = graph_setting.get(input_info.prop)
-            if value is not None:
-                # if input_info.enum_items is not None:
-                #     value = input_info.enum_items[value][0]
-                if is_image and value == "":
-                    continue
-                to_list = getattr(value, "to_list", None)
-                if to_list is not None:
-                    if isinstance(value[0], float):
-                        value = ",".join(map(lambda x: ("%0.3f" % x), to_list()))
-                    else:
-                        value = ",".join(map(str, to_list()))
-                if isinstance(value, float):
-                    value = "%.3f" % value
-                if input_info.widget == "combobox":
-                    value = getattr(graph_setting, input_info.prop).replace(
-                        "$NUM:", ""
-                    )
-                preset_parameters.append(
-                    {
-                        "identifier": input_info.identifier,
-                        "value": value,
-                        "type": input_info.type,
-                        "prop": input_info.prop,
-                    }
-                )
+    for input_info in clss_info.input:
+        if input_info.identifier in ("$outputsize", "$randomseed"):
+            continue
+        value = command_line.get_input_value(graph_setting, input_info)
+        if value is None:
+            continue
+        if input_info.type == parser.sbsarlite.SBSARTypeEnum.IMAGE and value == "":
+            continue
+        preset_parameters.append(
+            {
+                "identifier": input_info.identifier,
+                "value": command_line.convert_to_command_value(graph_setting, input_info, value),
+                "type": int(input_info.type),
+                "prop": input_info.prop,
+            }
+        )
     preset_config = {"name": preset_name, "values": preset_parameters, "preview": ""}
     return preset_config
 
 
 def ensure_template_render_env(old=False, force=False):
-    sublender_library_dir = bpy.context.preferences.addons[
-        "sublender"
-    ].preferences.library_path
+    sublender_library_dir = get_sublender_library_dir()
     sublender_library_render_dir = os.path.join(sublender_library_dir, "template")
     pathlib.Path(sublender_library_render_dir).mkdir(parents=True, exist_ok=True)
 
@@ -507,10 +531,17 @@ def ensure_library():
 
 
 def load_library():
-    with open(get_sublender_library_config_file(), "r") as f:
-        data = json.load(f)
-        globalvar.library = data
-        generate_preview()
+    config_file = get_sublender_library_config_file()
+    try:
+        with open(config_file, "r", encoding="utf-8") as f:
+            data = json.load(f)
+    except (OSError, ValueError) as e:
+        log.error("Failed to load library config %s: %s", config_file, e)
+        data = None
+    if not isinstance(data, dict) or not isinstance(data.get("materials"), dict):
+        data = {"materials": {}, "version": "0.1.1"}
+    globalvar.library = data
+    generate_preview()
 
 
 def get_sublender_library_config_file():
@@ -518,7 +549,7 @@ def get_sublender_library_config_file():
 
 
 def get_sublender_library_dir():
-    return preference.get_preferences().library_path
+    return bpy.path.abspath(preference.get_preferences().library_path)
 
 
 def get_sublender_library_render_dir(append: str | None = None) -> str:
@@ -623,8 +654,13 @@ def generate_preview():
 
 
 def sync_library():
-    with open(get_sublender_library_config_file(), "w") as f:
+    config_file = get_sublender_library_config_file()
+    pathlib.Path(config_file).parent.mkdir(parents=True, exist_ok=True)
+    # Write to a temporary file first so a failure never leaves a truncated config behind
+    temp_file = config_file + ".tmp"
+    with open(temp_file, "w", encoding="utf-8") as f:
         json.dump(globalvar.library, f, indent=2)
+    os.replace(temp_file, config_file)
 
 
 cls_list = [
@@ -643,8 +679,9 @@ def register():
 
 
 def unregister():
-    if globalvar.preview_collections:
+    # An empty collection is falsy (it is a dict), compare with None
+    if globalvar.preview_collections is not None:
         previews.remove(globalvar.preview_collections)
     globalvar.preview_collections = None
-    for cls in cls_list:
+    for cls in reversed(cls_list):
         bpy.utils.unregister_class(cls)

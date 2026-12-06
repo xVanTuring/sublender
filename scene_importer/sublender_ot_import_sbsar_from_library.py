@@ -27,7 +27,9 @@ class SublenderOTImportSbsarFromLibrary(async_loop.AsyncModalOperatorMixin, bpy.
         if not utils.sublender_inited(context):
             await utils.init_sublender_async(self, context)
 
-        self.load_package_source(context)
+        if not self.load_package_source(context):
+            self.report({"WARNING"}, "No material is selected in the library")
+            return
 
         sbs_pkg = await sbsar_import.load_sbsar_to_dict_async(
             self.sbsar_path, self.report
@@ -46,10 +48,13 @@ class SublenderOTImportSbsarFromLibrary(async_loop.AsyncModalOperatorMixin, bpy.
 
         bpy.ops.sublender.import_graph("INVOKE_DEFAULT")
 
-    def load_package_source(self, context: bpy.types.Context):
+    def load_package_source(self, context: bpy.types.Context) -> bool:
         sbs_graph_info = globalvar.library["materials"].get(context.scene.sublender_library.active_material)
+        if sbs_graph_info is None:
+            return False
         self.sbsar_path = sbs_graph_info["sbsar_path"]
         self.pkg_url = sbs_graph_info["pkg_url"]
+        return True
 
     async def configure_graph_importing(self, context, graph_info, importing_graphs, sbs_pkg):
         importing_graph: ImportingGraphItem = importing_graphs.add()
@@ -66,7 +71,7 @@ class SublenderOTImportSbsarFromLibrary(async_loop.AsyncModalOperatorMixin, bpy.
 
     def apply_preset(self, context, importing_graph):
         active_material = context.scene.sublender_library.active_material
-        if len(globalvar.library_material_preset_map.get(active_material)) == 0:
+        if len(globalvar.library_material_preset_map.get(active_material, [])) == 0:
             return
         if context.scene.sublender_library.material_preset == "$DEFAULT$":
             return

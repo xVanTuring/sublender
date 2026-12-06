@@ -3,6 +3,7 @@ import os
 import bpy
 
 from .. import utils, render, formatting, globalvar
+from ..preference import get_preferences
 
 
 class SUBLENDER_PT_SbsarOutput(bpy.types.Panel):
@@ -34,9 +35,7 @@ class SUBLENDER_PT_SbsarOutput(bpy.types.Panel):
         )
         material_output_folder = render.texture_output_dir(active_mat.name)
         open_texture_dir.filepath = material_output_folder
-        display_output_params = context.preferences.addons[
-            "sublender"
-        ].preferences.enable_output_params
+        display_output_params = get_preferences().enable_output_params
 
         for output_info in globalvar.graph_clss.get(clss_name).output_info.list:
             sbo_prop_name = formatting.sb_output_to_prop(output_info.name)

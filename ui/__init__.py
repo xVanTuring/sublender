@@ -82,6 +82,9 @@ class SublenderPTPropBase(bpy.types.Panel):
                 row.prop(graph_setting, prop_info.prop, text=prop_info.label)
                 row.operator("sublender.randomseed", icon="LIGHT_DATA", text="")
             else:
+                if not hasattr(graph_setting, prop_info.prop):
+                    # Input type not supported in Blender (e.g. font)
+                    continue
                 if preferences.enable_visible_if:
                     visible = prop.calc_prop_visibility(eval_dele, prop_info)
                     if not visible:

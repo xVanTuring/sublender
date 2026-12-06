@@ -1,7 +1,15 @@
-from .. import parser, globalvar, formatting
 import logging
 
+from .. import parser, globalvar, formatting
+
 logger = logging.getLogger(__name__)
+
+
+def _array_length(graph_setting, prop: str) -> int:
+    rna_prop = graph_setting.bl_rna.properties.get(prop)
+    if rna_prop is None:
+        return 0
+    return getattr(rna_prop, "array_length", 0)
 
 
 def apply_preset(material, preset_name: str):
@@ -10,51 +18,53 @@ def apply_preset(material, preset_name: str):
     graph_setting = getattr(material, clss_name)
     clss_info = globalvar.graph_clss.get(clss_name)
     prop_input_map = clss_info.prop_input_map
-    # Apply preset
-    preset = globalvar.library["materials"].get(material_id)["presets"].get(preset_name)
+    material_info = globalvar.library["materials"].get(material_id)
+    if material_info is None:
+        logger.warning("Material %s is not in the library", material_id)
+        return
+    preset = material_info["presets"].get(preset_name)
+    if preset is None:
+        logger.warning("Preset %s is not found", preset_name)
+        return
     for p_value in preset["values"]:
-        if (
-                p_value["identifier"] != "$outputsize"
-                and p_value["identifier"] != "$randomseed"
-        ):
-            parsed_value = p_value["value"]
-            if isinstance(parsed_value, str):
-                parsed_value = parser.sbsarlite.parse_str_value(
-                    parsed_value, p_value["type"]
-                )
-            if p_value["type"] == parser.sbsarlite.SBSARTypeEnum.INTEGER1:
-                input_info = prop_input_map[p_value["prop"]]
-                if (
-                        input_info.widget == "combobox"
-                        and input_info.combo_items is not None
-                ):
-                    parsed_value = "$NUM:{0}".format(parsed_value)
-                if input_info.widget == "togglebutton":
-                    parsed_value = bool(parsed_value)
-            try:
-                setattr(graph_setting, p_value["prop"], parsed_value)
-            except ValueError as err:
-                logger.error("===============ERROR===============")
-                logger.error(err)
-                err.with_traceback(None)
-                logger.error(
-                    "identifier: {}, \nproperty {}, \nvalue {}\n".format(
-                        p_value["identifier"], p_value["prop"], parsed_value
-                    )
-                )
-                logger.error("attr: {}".format(type(getattr(graph_setting, p_value["prop"]))))
-                logger.error("===================================")
-                if type(parsed_value) is list:
-                    target_size = (
-                        type(graph_setting)
-                        .__annotations__["sbp_2593441964"][1]
-                        .get("size")
-                    )
-                    if target_size is not None:
-                        if target_size < len(parsed_value):
-                            print("Trying to shrink the preset input")
-                            setattr(
-                                graph_setting,
-                                p_value["prop"],
-                                parsed_value[:target_size],
-                            )
+        if p_value["identifier"] in ("$outputsize", "$randomseed"):
+            continue
+        prop = p_value["prop"]
+        input_info = prop_input_map.get(prop)
+        if input_info is None or not hasattr(graph_setting, prop):
+            # The package changed since the preset was saved
+            logger.warning("Preset input %s doesn't exist anymore", p_value["identifier"])
+            continue
+        parsed_value = p_value["value"]
+        if isinstance(parsed_value, str):
+            parsed_value = parser.sbsarlite.parse_str_value(parsed_value, p_value["type"])
+        if parsed_value is None:
+            continue
+        if p_value["type"] == parser.sbsarlite.SBSARTypeEnum.INTEGER1:
+            if input_info.widget == "combobox" and input_info.combo_items is not None:
+                parsed_value = "$NUM:{0}".format(parsed_value)
+            elif input_info.widget == "togglebutton":
+                parsed_value = bool(parsed_value)
+
+        array_length = _array_length(graph_setting, prop)
+        if array_length:
+            if not isinstance(parsed_value, list):
+                parsed_value = [parsed_value]
+            # Presets saved from an older definition may have a different size
+            if len(parsed_value) > array_length:
+                parsed_value = parsed_value[:array_length]
+            elif len(parsed_value) < array_length:
+                current = list(getattr(graph_setting, prop))
+                parsed_value = list(parsed_value) + current[len(parsed_value):]
+        elif isinstance(parsed_value, list):
+            parsed_value = parsed_value[0]
+        try:
+            setattr(graph_setting, prop, parsed_value)
+        except (ValueError, TypeError) as err:
+            logger.error(
+                "Failed to apply preset input %s (property %s) with value %r: %s",
+                p_value["identifier"],
+                prop,
+                parsed_value,
+                err,
+            )
