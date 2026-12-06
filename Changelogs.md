@@ -1,3 +1,18 @@
+## 2.2.0
+* support Blender 4.2 - 5.3: extension package (`blender_manifest.toml`), Python 3.13, EEVEE engine name,
+  `displacement_method`, no dict access to properties (Blender 5.0)
+* fix: slider range/step, toggle buttons and combo boxes were not parsed since 2.1 (combo boxes showed as numbers)
+* fix: packages with a single combo item, output without channels or graph without inputs failed to load
+* fix: visibleIf crashed the panel; `!=` in visibleIf expressions was broken
+* fix: importing library presets failed, a duplicated package stopped all further library imports
+* fix: unlocked output size sent the width as height; image inputs with relative paths
+* fix: finished render/import operators kept running in the background
+* fix: sbsrender could hang on a full output pipe; failed renders tried to load missing images
+* fix: "Load Sbsar" for a missing package marked unrelated materials as missing
+* fix: per graph workflow template was ignored when importing several graphs
+* fix: assigning to a selected camera/light failed; dependencies broke with several Blender versions installed
+* live update now merges the changes made within "Seconds to wait for new render request"
+* automated tests: unit tests and tests inside real Blender builds, run in CI
 ## 2.1.1
 * packed with dependencies
 ## v1.0.5

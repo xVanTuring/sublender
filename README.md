@@ -12,4 +12,12 @@ Sublender is a tool for blender loading sbsar file.
 ![example](doc/images/example.jpg)
 
 ## Support Version
-* 2.8+
+* Blender 3.3 LTS and newer (tested with 3.3, 3.6, 4.2, 4.5, 5.0 and 5.3)
+* Blender 4.2+: install either the legacy add-on package or the extension package
+
+## Development
+```bash
+bash scripts/setup_dev.sh                 # create .venv with the dev dependencies (needs uv)
+.venv/bin/python -m pytest                # unit tests, no Blender needed
+bash scripts/run_blender_tests.sh 4.2 5.3 # download Blender builds into .cache/ and run tests/blender
+```
