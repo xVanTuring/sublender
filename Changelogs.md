@@ -12,6 +12,16 @@
 * fix: per graph workflow template was ignored when importing several graphs
 * fix: assigning to a selected camera/light failed; dependencies broke with several Blender versions installed
 * fix: live update did not render after changing a color (or any value edited in a popup)
+* fix: a missing package re-selected in the panel stayed missing (relative "//" path)
+* fix: library previews could use the maps of the previously imported material; failed sbsrender runs are reported
+* fix: two renders of the same material could run at once and leave a stale texture
+* fix: opening another file during a render kept sbsrender running and changed the new file
+* fix: live update rendered the active material instead of the changed one; applying a preset rendered once per parameter
+* fix: undo started several renders after switching scenes
+* fix: textures of materials with long names were not reloaded (Blender before 5.0)
+* fix: graph labels with characters not allowed in file names broke the library import
+* fix: image inputs were saved into presets as relative paths
+* removed the broken "check version" operator
 * fix: textures of an unsaved file were stored with a relative path, broken once the file was saved
 * default sbsrender path: Adobe Substance 3D Designer install locations
 * live update now merges the changes made within "Seconds to wait for new render request"
