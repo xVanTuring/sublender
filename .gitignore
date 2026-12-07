@@ -1,7 +1,11 @@
 .vscode
 *.sbsar
 *.pyc
+__pycache__
 main.py
 venv
+.venv
+.cache
+.pytest_cache
 *.whl
 dist

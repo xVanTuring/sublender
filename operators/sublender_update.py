@@ -32,7 +32,7 @@ class SublenderOTCheckVersion(async_loop.AsyncModalOperatorMixin, bpy.types.Oper
     task_id = "SublenderOTCheckVersion"
 
     async def async_execute(self, context):
-        status = await asyncio.get_event_loop().run_in_executor(None, fetch_status)
+        status = await asyncio.get_running_loop().run_in_executor(None, fetch_status)
         latest_info = status[0]
         latest_version = tuple(map(int, latest_info["version"].split(".")))
         preferences = get_preferences()

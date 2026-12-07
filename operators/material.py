@@ -16,7 +16,9 @@ class SublenderOTRandomSeed(SublenderBaseOperator, bpy.types.Operator):
         material_instance = utils.find_active_material(context)
         m_sublender = material_instance.sublender
         clss_name = formatting.gen_clss_name(m_sublender.graph_url)
-        pkg_setting = getattr(material_instance, clss_name)
+        pkg_setting = getattr(material_instance, clss_name, None)
+        if pkg_setting is None or not hasattr(pkg_setting, "$randomseed"):
+            return {"CANCELLED"}
         setattr(pkg_setting, "$randomseed", random.randint(0, 9999999))
         return {"FINISHED"}
 
@@ -49,11 +51,12 @@ class SublenderOTLoadMissingSbsar(
         for material in bpy.data.materials:
             m_sublender = material.sublender
             if (
-                    m_sublender is not None
-                    and m_sublender.graph_url != ""
-                    and m_sublender.package_path == self.sbsar_path
+                    m_sublender is None
+                    or m_sublender.graph_url == ""
+                    or m_sublender.package_path != self.sbsar_path
             ):
-                m_sublender.package_loaded = False
+                continue
+            m_sublender.package_loaded = False
             await sbsar_import.gen_clss_from_material_async(
                 material, preferences.enable_visible_if, force, self.report
             )

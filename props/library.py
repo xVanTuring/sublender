@@ -2,7 +2,7 @@ import bpy
 from bpy.props import StringProperty, BoolProperty, EnumProperty
 
 from .. import globalvar
-from .enum_index_helper import get_idx, set_idx
+from .enum_index_helper import get_idx, set_idx, index_property
 
 
 def get_library_material_list(self, _):
@@ -67,6 +67,7 @@ class SublenderLibrary(bpy.types.PropertyGroup):
         get=get_idx(get_material_preset, "material_preset"),
         set=set_idx("material_preset"),
     )
+    material_preset_index: index_property("material_preset")
     importing_graphs: bpy.props.CollectionProperty(type=ImportingGraphItemLibrary)
     categories: EnumProperty(items=get_category_list, update=category_selected)
 

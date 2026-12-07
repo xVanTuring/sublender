@@ -16,132 +16,116 @@
 #
 # ##### END GPL LICENSE BLOCK #####
 
-"""External dependencies loader."""
+"""External dependencies loader.
+
+The release package ships the wheels of py7zr, xmltodict and their dependencies in this folder.
+Pure python wheels could be imported from the zip directly, but some dependencies of py7zr contain
+compiled modules, so every wheel is extracted into a per Python version folder of the user cache
+directory. Packages that can already be imported (installed by Blender for an extension, or into
+the development environment) are used directly.
+"""
 
 import glob
-import os.path
-import sys
+import importlib
 import logging
+import os.path
+import re
+import sys
 import zipfile
 
-my_dir = os.path.join(os.path.dirname(__file__))
+my_dir = os.path.dirname(os.path.abspath(__file__))
 log = logging.getLogger(__name__)
 
+REQUIRED_MODULES = ("py7zr", "xmltodict")
 
-def load_wheel(module_name, fname_prefix):
-    """Loads a wheel from 'fname_prefix*.whl', unless the named module can be imported.
 
-    This allows us to use system-installed packages before falling back to the shipped wheels.
-    This is useful for development, less so for deployment.
-    """
-
-    try:
-        module = __import__(module_name)
-    except ImportError as ex:
-        log.debug("Unable to import %s directly, will try wheel: %s", module_name, ex)
-    else:
-        log.debug(
-            "Was able to load %s from %s, no need to load wheel %s",
-            module_name,
-            module.__file__,
-            fname_prefix,
-        )
-        return
-
-    sys.path.append(wheel_filename(fname_prefix))
-    module = __import__(module_name)
-    log.debug("Loaded %s from %s", module_name, module.__file__)
+def _normalize(name: str) -> str:
+    return re.sub(r"[-_.]+", "_", name).lower()
 
 
 def wheel_dist_info_folder_name(whl_filepath: str):
     assert whl_filepath.endswith(".whl")
-    name_chunk = os.path.basename(whl_filepath).split('-')
+    name_chunk = os.path.basename(whl_filepath).split("-")
     return f"{name_chunk[0]}-{name_chunk[1]}.dist-info"
 
 
-def wheel_filename(fname_prefix: str) -> str:
-    path_pattern = os.path.join(my_dir, "%s*.whl" % fname_prefix)
-    wheels = glob.glob(path_pattern)
+def find_wheels(fname_prefix: str = "", wheel_dir: str = my_dir) -> list:
+    """Wheels whose distribution name matches ``fname_prefix``, ignoring case and ``-``/``_``/``.``
+    (newer tools write normalized lower case file names, e.g. ``brotli-1.2.0-...whl``)."""
+    wheels = glob.glob(os.path.join(wheel_dir, "*.whl"))
+    if fname_prefix:
+        wanted = _normalize(fname_prefix)
+        wheels = [w for w in wheels if _normalize(os.path.basename(w).split("-")[0]) == wanted]
+    return wheels
+
+
+def wheel_filename(fname_prefix: str, wheel_dir: str = my_dir) -> str:
+    wheels = find_wheels(fname_prefix, wheel_dir)
     if not wheels:
-        raise RuntimeError("Unable to find wheel at %r" % path_pattern)
-
+        raise RuntimeError("Unable to find wheel %s in %r" % (fname_prefix, wheel_dir))
     # If there are multiple wheels that match, load the last-modified one.
-    # Alphabetical sorting isn't going to cut it since BAT 1.10 was released.
-    def modtime(filename: str) -> float:
-        return os.stat(filename).st_mtime
-
-    wheels.sort(key=modtime)
+    wheels.sort(key=lambda filename: os.stat(filename).st_mtime)
     return wheels[-1]
 
 
-def load_wheels():
-    load_wheel("platformdirs", "platformdirs")
-
-    import platformdirs
-
-    cache_folder = platformdirs.user_cache_dir("Sublender", ensure_exists=True)
-    deps_fodler = os.path.join(cache_folder, "dependencies")
-    if not os.path.exists(deps_fodler):
-        os.mkdir(deps_fodler)
-
-    sys.path.append(deps_fodler)
-
-    wheel_unpack("cffi", deps_fodler)
-    wheel_unpack("ppmd_cffi", deps_fodler)
-    wheel_unpack("bcj_cffi", deps_fodler)
-    wheel_unpack("pybcj", deps_fodler)
-    wheel_unpack("pyppmd", deps_fodler)
-    wheel_unpack("psutil", deps_fodler)
-    wheel_unpack("pyzstd", deps_fodler)
-    wheel_unpack("Brotli", deps_fodler)
-    wheel_unpack("pycryptodomex", deps_fodler)
-    wheel_unpack("texttable", deps_fodler)
-    wheel_unpack("inflate64", deps_fodler)
-    wheel_unpack("multivolumefile", deps_fodler)
-
-    load_wheel_unpack("py7zr", "py7zr", deps_fodler)
-    load_wheel_unpack("xmltodict", "xmltodict", deps_fodler)
+def can_import(module_name: str) -> bool:
+    try:
+        importlib.import_module(module_name)
+    except ImportError as ex:
+        log.debug("Unable to import %s directly: %s", module_name, ex)
+        return False
+    return True
 
 
-def wheel_unpack(fname_prefix: str, dep_unzip_folder: str):
-    wheel_file = wheel_filename(fname_prefix)
+def dependencies_dir(cache_root: str) -> str:
+    # Compiled modules only work with the Python version they were built for,
+    # different Blender versions must not share the extracted files.
+    return os.path.join(
+        cache_root, "dependencies", "py{}{}".format(sys.version_info.major, sys.version_info.minor)
+    )
 
+
+def unpack_wheel(wheel_file: str, dep_unzip_folder: str):
     target_dir = os.path.join(dep_unzip_folder, wheel_dist_info_folder_name(wheel_file))
     if os.path.exists(target_dir):
-        log.debug("Unpacked wheel %s canceled (already exists)", fname_prefix)
+        log.debug("Wheel %s is already unpacked", os.path.basename(wheel_file))
         return
     with zipfile.ZipFile(wheel_file, "r") as whl:
         whl.extractall(dep_unzip_folder)
-    log.debug("Unpacked wheel %s", fname_prefix)
+    log.debug("Unpacked wheel %s", os.path.basename(wheel_file))
 
 
-def load_wheel_unpack(module_name: str, fname_prefix: str, dep_unzip_folder: str):
-    """Loads a wheel from 'fname_prefix*.whl', unless the named module can be imported.
-
-    This allows us to use system-installed packages before falling back to the shipped wheels.
-    This is useful for development, less so for deployment.
-    """
-
+def _cache_root() -> str:
     try:
-        module = __import__(module_name)
-    except ImportError as ex:
-        log.debug("Unable to import %s directly, will try wheel: %s", module_name, ex)
-    else:
-        log.debug(
-            "Was able to load %s from %s, no need to load wheel %s",
-            module_name,
-            module.__file__,
-            fname_prefix,
-        )
-        return
-    wheel_file = wheel_filename(fname_prefix)
+        import platformdirs
+    except ImportError:
+        sys.path.append(wheel_filename("platformdirs"))
+        import platformdirs
+    return platformdirs.user_cache_dir("Sublender", ensure_exists=True)
 
-    target_dir = os.path.join(dep_unzip_folder, wheel_dist_info_folder_name(wheel_file))
-    if not os.path.exists(target_dir):
-        with zipfile.ZipFile(wheel_file, "r") as whl:
-            whl.extractall(dep_unzip_folder)
-    module = __import__(module_name)
-    log.debug("Loaded %s from %s", module_name, module.__file__)
+
+def load_wheels(wheel_dir: str = my_dir, cache_root: str | None = None):
+    if all(can_import(name) for name in REQUIRED_MODULES):
+        return
+    wheels = [
+        w for w in find_wheels(wheel_dir=wheel_dir)
+        if _normalize(os.path.basename(w).split("-")[0]) != "platformdirs"
+    ]
+    if not wheels:
+        raise RuntimeError(
+            "Sublender dependencies are missing: no wheel found in %r, "
+            "please install a release package of Sublender" % wheel_dir
+        )
+    deps_folder = dependencies_dir(cache_root or _cache_root())
+    os.makedirs(deps_folder, exist_ok=True)
+    for wheel_file in wheels:
+        unpack_wheel(wheel_file, deps_folder)
+    if deps_folder not in sys.path:
+        sys.path.append(deps_folder)
+    importlib.invalidate_caches()
+    for name in REQUIRED_MODULES:
+        module = importlib.import_module(name)
+        log.debug("Loaded %s from %s", name, module.__file__)
 
 
 if __name__ == "__main__":

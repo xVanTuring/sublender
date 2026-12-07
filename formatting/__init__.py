@@ -41,6 +41,22 @@ def gen_image_name(material_name: str, output_info: OutputInfoData) -> str:
         return f"{material_name}_{output_info.name}"
 
 
+def unique_name(name: str, existing_names) -> str:
+    """Returns ``name`` or, if it is taken, the first free ``name.001``, ``name.002``... like Blender does."""
+    if name not in existing_names:
+        return name
+    base_name, _, suffix = name.rpartition(".")
+    if base_name and suffix.isdigit():
+        number = int(suffix)
+    else:
+        base_name, number = name, 0
+    while True:
+        number += 1
+        candidate = "{}.{:03d}".format(base_name, number)
+        if candidate not in existing_names:
+            return candidate
+
+
 def new_material_name(material_name: str) -> str:
     """
     Generate a new material name that does not conflict with existing material names in the Blender scene.
@@ -51,20 +67,5 @@ def new_material_name(material_name: str) -> str:
     Returns:
         The new material name that does not conflict with existing material names.
     """
-    existing_names = [mat.name for mat in bpy.data.materials]
-    if material_name not in existing_names:
-        return material_name
-
-    base_name, suffix = (
-        material_name.rsplit(".", 1) if "." in material_name else (material_name, "")
-    )
-    if suffix == "":
-        return f"{material_name}.001"
-    try:
-        num = int(suffix)
-        new_suffix = str(num + 1).zfill(3)
-        new_name = f"{base_name}.{new_suffix}"
-    except ValueError:
-        new_name = f"{material_name}.001"
-
-    return new_name
+    existing_names = {mat.name for mat in bpy.data.materials}
+    return unique_name(material_name or "Material", existing_names)

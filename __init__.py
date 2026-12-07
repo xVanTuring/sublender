@@ -1,8 +1,8 @@
 bl_info = {
     "name": "Sublender",
     "author": "xVanTuring(@foxmail.com)",
-    "blender": (2, 80, 0),
-    "version": (2, 1, 2),
+    "blender": (3, 3, 0),
+    "version": (2, 2, 0),
     "location": "View3D > Properties > Sublender",
     "description": "An add-on for sbsar",
     "tracker_url": "https://github.com/xVanTuring/sublender/issues",
@@ -13,46 +13,40 @@ import logging
 import bpy
 from bpy.app.handlers import persistent
 
-# Support reloading
-if "py7zr" in locals():
-    import importlib
+from . import wheels
 
-    wheels = importlib.reload(wheels)
-    wheels.load_wheels()
-else:
-    from . import wheels
-
-    wheels.load_wheels()
+wheels.load_wheels()
 
 from . import globalvar
 
-logging.basicConfig(level=logging.DEBUG, format="%(name)s %(message)s")
 log = logging.getLogger(__name__)
+if not log.handlers:
+    # Only configure the add-on's own logger, never the root logger of Blender
+    _handler = logging.StreamHandler()
+    _handler.setFormatter(logging.Formatter("%(name)s %(levelname)s %(message)s"))
+    log.addHandler(_handler)
+    log.setLevel(logging.INFO)
+    log.propagate = False
 
 saved = False
 
 
 @persistent
 def on_load_pre(_):
-    """Remove all register clss, global var generate previously"""
-    from . import globalvar
+    """Remove all classes and global states generated for the previous file"""
+    from . import property_group
 
-    if globalvar.current_uuid == "":
-        return
-    for clss in globalvar.sub_panel_clss_list:
-        bpy.utils.unregister_class(clss)
-    globalvar.sub_panel_clss_list.clear()
-    for class_name in globalvar.graph_clss:
-        class_info = globalvar.graph_clss.get(class_name)
-        bpy.utils.unregister_class(class_info.clss)
+    property_group.unregister_all()
     globalvar.clear()
 
 
 @persistent
 def on_load_post(_):
-    from . import operators
     from .props.scene import get_scene_setting
-    # operators.sublender_update.auto_check()
+
+    if bpy.app.background:
+        # Modal operators don't run in background mode, nothing to initialize
+        return
     if bpy.data.filepath != "" and get_scene_setting().uuid != "":
         bpy.ops.sublender.init_async(pop_import=False)
 
@@ -75,51 +69,30 @@ def on_save_post(_):
     utils.refresh_panel(bpy.context)
 
 
+_handlers = (
+    (bpy.app.handlers.load_pre, on_load_pre),
+    (bpy.app.handlers.save_pre, on_save_pre),
+    (bpy.app.handlers.save_post, on_save_post),
+    (bpy.app.handlers.load_post, on_load_post),
+)
+
+
 def register():
     """Late-loads and registers the Blender-dependent submodules."""
+    from . import (
+        workflow,
+        props,
+        library_importer,
+        scene_importer,
+        preference,
+        async_loop,
+        render,
+        operators,
+        ui,
+    )
+
     globalvar.version = bl_info["version"]
-    log.info("Sublender@register: Starting")
-    import sys
-
-    # Support reloading
-    if "%s.blender" % __name__ in sys.modules:
-        import importlib
-
-        def reload_mod(name):
-            modname = "%s.%s" % (__name__, name)
-            try:
-                old_module = sys.modules[modname]
-            except KeyError:
-                # Wasn't loaded before -- can happen after an upgrade.
-                new_module = importlib.import_module(modname)
-            else:
-                new_module = importlib.reload(old_module)
-
-            sys.modules[modname] = new_module
-            return new_module
-
-        workflow = reload_mod("workflow")
-        props = reload_mod("props")
-        library_importer = reload_mod("library_importer")
-        scene_importer = reload_mod("scene_importer")
-        preference = reload_mod("preference")
-        async_loop = reload_mod("async_loop")
-        render = reload_mod("render")
-        operators = reload_mod("operators")
-        ui = reload_mod("ui")
-    else:
-        from . import (
-            workflow,
-            props,
-            library_importer,
-            scene_importer,
-            preference,
-            async_loop,
-            render,
-            operators,
-            ui,
-            wheels,
-        )
+    log.info("register: starting")
     workflow.load_material_workflows()
     preference.register()
     render.register()
@@ -133,18 +106,34 @@ def register():
     ui.register()
     render.sublender_library.ensure_library()
     render.sublender_library.load_library()
-    bpy.app.handlers.load_pre.append(on_load_pre)
-    bpy.app.handlers.save_pre.append(on_save_pre)
-    bpy.app.handlers.save_post.append(on_save_post)
-    bpy.app.handlers.load_post.append(on_load_post)
-    log.info("Sublender@register: Done")
+    for handler_list, handler in _handlers:
+        if handler not in handler_list:
+            handler_list.append(handler)
+    log.info("register: done")
 
 
 def unregister():
-    from . import props, library_importer, scene_importer, preference, async_loop, render, operators, ui, utils
+    from . import (
+        props,
+        library_importer,
+        scene_importer,
+        preference,
+        async_loop,
+        render,
+        operators,
+        ui,
+        utils,
+        property_group,
+    )
+
+    for handler_list, handler in _handlers:
+        if handler in handler_list:
+            handler_list.remove(handler)
+
+    property_group.unregister_all()
+    globalvar.clear()
 
     ui.unregister()
-    preference.unregister()
     async_loop.unregister()
     render.unregister()
     scene_importer.unregister()
@@ -152,15 +141,4 @@ def unregister():
     props.unregister()
     operators.unregister()
     utils.unregister()
-
-    for clss in globalvar.sub_panel_clss_list:
-        bpy.utils.unregister_class(clss)
-    for class_name in globalvar.graph_clss:
-        class_info = globalvar.graph_clss.get(class_name)
-        bpy.utils.unregister_class(class_info.clss)
-    globalvar.clear()
-
-    bpy.app.handlers.load_pre.remove(on_load_pre)
-    bpy.app.handlers.save_post.remove(on_save_post)
-    bpy.app.handlers.save_pre.remove(on_save_pre)
-    bpy.app.handlers.load_post.remove(on_load_post)
+    preference.unregister()

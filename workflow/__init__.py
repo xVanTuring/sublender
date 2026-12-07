@@ -1,4 +1,5 @@
 import json
+import logging
 import os
 
 import bpy
@@ -6,8 +7,12 @@ import bpy
 from .. import globalvar, consts
 
 
+log = logging.getLogger(__name__)
+
+
 def is_type(val, type_str: str):
-    return isinstance(val, getattr(bpy.types, type_str))
+    node_type = getattr(bpy.types, type_str, None)
+    return node_type is not None and isinstance(val, node_type)
 
 
 def ensure_nodes(mat: bpy.types.Material, template, clear_nodes: bool):
@@ -40,7 +45,11 @@ def ensure_nodes(mat: bpy.types.Material, template, clear_nodes: bool):
                 setattr(temp, path_list[-1], prop_item["value"])
         if node_info.get("inputs") is not None:
             for input_item in node_info.get("inputs"):
-                node_inst.inputs[input_item["name"]].default_value = input_item["value"]
+                socket = node_inst.inputs.get(input_item["name"])
+                if socket is None:
+                    log.warning("Node %s has no input %s", node_info["name"], input_item["name"])
+                    continue
+                socket.default_value = input_item["value"]
 
 
 def ensure_link(mat, template):
@@ -52,16 +61,30 @@ def ensure_link(mat, template):
         to_name, to_socket = to_info.split(".")
         from_node = node_list.get(from_name)
         to_node = node_list.get(to_name)
-        node_links.new(from_node.outputs[from_socket], to_node.inputs[to_socket])
+        if from_node is None or to_node is None:
+            log.warning("Skip link %s, node is missing", link)
+            continue
+        output_socket = from_node.outputs.get(from_socket)
+        input_socket = to_node.inputs.get(to_socket)
+        if output_socket is None or input_socket is None:
+            log.warning("Skip link %s, socket is missing", link)
+            continue
+        node_links.new(output_socket, input_socket)
 
 
 def ensure_options(mat, template):
     if template.get("options") is not None:
         for option in template.get("options"):
             if option == "displacement":
-                # works for both cycles and prorender
-                if getattr(mat, "cycles", None) is not None:
-                    mat.cycles.displacement_method = "DISPLACEMENT"
+                set_displacement_method(mat, "DISPLACEMENT")
+
+
+def set_displacement_method(mat, method: str):
+    # Blender 4.1 moved displacement_method from the Cycles settings to the material
+    if hasattr(mat, "displacement_method"):
+        mat.displacement_method = method
+    elif getattr(mat, "cycles", None) is not None and hasattr(mat.cycles, "displacement_method"):
+        mat.cycles.displacement_method = method
 
 
 def load_default_texture(mat, template):
@@ -82,6 +105,9 @@ def inflate_template(mat, template_name: str, clear_nodes=False):
     template = globalvar.material_templates.get(template_name)
     if template is None:
         return
+    if mat.node_tree is None:
+        # Before 5.0 a material only has a node tree with use_nodes enabled
+        mat.use_nodes = True
     ensure_nodes(mat, template, clear_nodes)
     ensure_link(mat, template)
     ensure_options(mat, template)
@@ -101,7 +127,7 @@ def load_material_workflows():
         if os.path.isfile(full_file_path):
             file_name, file_ext = os.path.splitext(file_name_full)
             if file_ext == ".json":
-                with open(full_file_path, "r") as f:
+                with open(full_file_path, "r", encoding="utf-8") as f:
                     material_temp = json.load(f)
                     globalvar.material_templates[file_name_full] = material_temp
                     globalvar.material_template_enum.append(

@@ -3,6 +3,8 @@ import pathlib
 import logging
 import typing
 
+import bpy
+
 from ..preference import SublenderPreferences
 from ..props.material import SublenderMaterialSetting
 from ..parser.sbsarlite import SbsarGraphInputData
@@ -85,23 +87,37 @@ def handle_input_output_size(
     if locked:
         param_list.append("{0}@{1},{1}".format(input_info.identifier, width))
     else:
-        height = getattr(graph_setting, consts.output_size_x)
+        height = getattr(graph_setting, consts.output_size_y)
         param_list.append("{0}@{1},{2}".format(input_info.identifier, width, height))
+
+
+def get_input_value(graph_setting, input_info: SbsarGraphInputData):
+    """Value of an input the user has changed, ``None`` while it still has its default value.
+
+    Unchanged inputs are left out of the command line so sbsrender uses the package defaults.
+    ``is_property_set`` is used because Blender 5.0 removed dict like access (``graph_setting.get``)
+    to properties defined by ``bpy.props``.
+    """
+    prop = input_info.prop
+    if not hasattr(graph_setting, prop):
+        return None
+    if not graph_setting.is_property_set(prop):
+        return None
+    return getattr(graph_setting, prop)
 
 
 def handle_input_normal(
         input_info: SbsarGraphInputData, graph_setting, param_list: typing.List[str]
 ):
-    value = graph_setting.get(input_info.prop)
+    value = get_input_value(graph_setting, input_info)
     if value is None:
         return
-    # if input_info.enum_items is not None:
-    #     value = input_info.enum_items[value][0]
     if input_info.type == parser.sbsarlite.SBSARTypeEnum.IMAGE:
         if value == "":
             return
+        value = bpy.path.abspath(value)
         if not os.path.exists(value):
-            log.debug("Image is missing")
+            log.warning("Image input %s is missing: %s", input_info.identifier, value)
         param_list.append("--set-entry")
     else:
         param_list.append("--set-value")
@@ -109,15 +125,26 @@ def handle_input_normal(
     param_list.append("{0}@{1}".format(input_info.identifier, value))
 
 
-def convert_to_command_value(graph_setting, input_info: SbsarGraphInputData, value):
-    to_list_fn = getattr(value, "to_list", None)
-    if to_list_fn is not None:
-        if isinstance(value[0], float):
-            value = ",".join(map(lambda x: ("%0.3f" % x), to_list_fn()))
-        else:
-            value = ",".join(map(str, to_list_fn()))
+def _format_number(value) -> str:
+    if isinstance(value, bool):
+        return "1" if value else "0"
     if isinstance(value, float):
-        value = "%.3f" % value
-    if input_info.widget == "combobox":
-        value = getattr(graph_setting, input_info.prop).replace("$NUM:", "")
-    return value
+        # Plain decimal notation (no exponent), without the trailing zeros
+        text = ("%.6f" % value).rstrip("0").rstrip(".")
+        return "0" if text in ("", "-0") else text
+    return str(value)
+
+
+def convert_to_command_value(graph_setting, input_info: SbsarGraphInputData, value):
+    if input_info.widget == "combobox" and isinstance(value, str) and value.startswith("$NUM:"):
+        return value.replace("$NUM:", "")
+    if isinstance(value, str):
+        return value
+    if isinstance(value, (bool, int, float)):
+        return _format_number(value)
+    # bpy_prop_array, mathutils.Color/Vector, lists
+    try:
+        items = list(value)
+    except TypeError:
+        return str(value)
+    return ",".join(_format_number(item) for item in items)

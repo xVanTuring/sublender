@@ -1,0 +1,4 @@
+# Development settings only, the add-on itself is not a pip package.
+[tool.pytest.ini_options]
+testpaths = ["tests/unit"]
+addopts = "-ra"

@@ -23,6 +23,7 @@ import traceback
 import concurrent.futures
 import logging
 import gc
+import sys
 import typing
 
 import bpy
@@ -33,29 +34,31 @@ log = logging.getLogger(__name__)
 _loop_kicking_operator_running = False
 
 
+_loop: typing.Optional[asyncio.AbstractEventLoop] = None
+
+
+def get_loop() -> asyncio.AbstractEventLoop:
+    """The event loop driven by Blender's timer.
+
+    ``asyncio.get_event_loop()`` no longer creates a loop implicitly in newer Python versions
+    (deprecated in 3.12, Blender 5.1+ ships 3.13), so the loop is created explicitly once.
+    """
+    global _loop
+    if _loop is None or _loop.is_closed():
+        if sys.platform == "win32":
+            # The default SelectorEventLoop does not support subprocesses on Windows.
+            _loop = asyncio.ProactorEventLoop()
+        else:
+            _loop = asyncio.new_event_loop()
+        asyncio.set_event_loop(_loop)
+    return _loop
+
+
 def setup_asyncio_executor():
     """Sets up AsyncIO to run properly on each platform."""
-
-    import sys
-
-    if sys.platform == "win32":
-        asyncio.get_event_loop().close()
-        # On Windows, the default event loop is SelectorEventLoop, which does
-        # not support subprocesses. ProactorEventLoop should be used instead.
-        # Source: https://docs.python.org/3/library/asyncio-subprocess.html
-        #
-        # NOTE: this is  actually the default even loop in Python 3.9+.
-        loop = asyncio.ProactorEventLoop()
-        asyncio.set_event_loop(loop)
-    else:
-        loop = asyncio.get_event_loop()
-
+    loop = get_loop()
     executor = concurrent.futures.ThreadPoolExecutor(max_workers=10)
     loop.set_default_executor(executor)
-    # loop.set_debug(True)
-
-    # Python 3.8 deprecated the 'loop' parameter, 3.10 removed it.
-    kwargs = {"loop": loop} if sys.version_info < (3, 8) else {}
 
 
 def kick_async_loop(*args) -> bool:
@@ -64,7 +67,7 @@ def kick_async_loop(*args) -> bool:
     :return: whether the asyncio loop should stop after this kick.
     """
 
-    loop = asyncio.get_event_loop()
+    loop = get_loop()
 
     # Even when we want to stop, we always need to do one more
     # 'kick' to handle task-done callbacks.
@@ -127,9 +130,8 @@ def erase_async_loop():
     global _loop_kicking_operator_running
 
     log.debug("Erasing async loop")
-
-    loop = asyncio.get_event_loop()
-    loop.stop()
+    _loop_kicking_operator_running = False
+    get_loop().stop()
 
 
 class AsyncLoopModalOperator(bpy.types.Operator):
@@ -198,6 +200,7 @@ class AsyncModalOperatorMixin:
 
     _state = "INITIALIZING"
     stop_upon_exception = False
+    timer = None
 
     def invoke(self, context, event):
         context.window_manager.modal_handler_add(self)
@@ -226,19 +229,21 @@ class AsyncModalOperatorMixin:
     def modal(self, context, event):
         task = self.async_task
 
-        if self._state != "EXCEPTION" and task and task.done() and not task.cancelled():
-            ex = task.exception()
-            if ex is not None:
-                self._state = "EXCEPTION"
-                self.log.error("Exception while running task: %s", ex)
-                if self.stop_upon_exception:
-                    self.quit()
-                    self._finish(context)
-                    return {"FINISHED"}
-
-                return {"RUNNING_MODAL"}
-
         if self._state == "QUIT":
+            self._finish(context)
+            return {"FINISHED"}
+
+        if task is not None and task.done():
+            # The operator must end with its task, otherwise every run leaves a modal
+            # handler and a timer behind.
+            if not task.cancelled():
+                ex = task.exception()
+                if ex is not None:
+                    self._state = "EXCEPTION"
+                    self.log.error(
+                        "Exception while running task: %s",
+                        "".join(traceback.format_exception(type(ex), ex, ex.__traceback__)),
+                    )
             self._finish(context)
             return {"FINISHED"}
 
@@ -246,7 +251,9 @@ class AsyncModalOperatorMixin:
 
     def _finish(self, context):
         self._stop_async_task()
-        context.window_manager.event_timer_remove(self.timer)
+        if self.timer is not None:
+            context.window_manager.event_timer_remove(self.timer)
+            self.timer = None
 
     def _new_async_task(
             self, async_task: typing.Coroutine, future: asyncio.Future = None
@@ -258,9 +265,9 @@ class AsyncModalOperatorMixin:
         )
         self._stop_async_task()
 
-        # Download the previews asynchronously.
-        self.signalling_future = future or asyncio.Future()
-        self.async_task = asyncio.ensure_future(async_task)
+        loop = get_loop()
+        self.signalling_future = future or loop.create_future()
+        self.async_task = asyncio.ensure_future(async_task, loop=loop)
         self.log.debug("Created new task %r", self.async_task)
 
         # Start the async manager so everything happens.
@@ -281,7 +288,7 @@ class AsyncModalOperatorMixin:
         # Wait until the asynchronous task is done.
         if not self.async_task.done():
             self.log.info("blocking until async task is done.")
-            loop = asyncio.get_event_loop()
+            loop = get_loop()
             try:
                 loop.run_until_complete(self.async_task)
             except asyncio.CancelledError:
@@ -294,7 +301,10 @@ class AsyncModalOperatorMixin:
         except asyncio.CancelledError:
             self.log.info("Asynchronous task was cancelled")
         except Exception:
-            self.log.exception("Exception from asynchronous task")
+            # Already logged by modal()
+            pass
+        finally:
+            self.async_task = None
 
 
 def register():

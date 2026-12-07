@@ -1,24 +1,11 @@
 import bpy
 
-from .. import utils, globalvar
+from .. import utils, globalvar, parser
 from ..parser import GroupInputInfoData, GroupInfoData
 
 
 def calc_prop_visibility(eval_delegate, input_info: GroupInputInfoData):
-    if input_info.visibleIf is None:
-        return True
-    eval_str: str = (
-        input_info.visibleIf
-        .replace("&&", " and ")
-        .replace("||", " or ")
-        .replace("!", " not ")
-    )
-    if eval_delegate is None:
-        return False
-    eval_result = eval(eval_str, {"input": eval_delegate, "true": True, "false": False})
-    if eval_result:
-        return True
-    return False
+    return parser.eval_visible_if(input_info.visibleIf, eval_delegate)
 
 
 def calc_group_visibility(eval_delegate, group_info: GroupInfoData, debug=False):

@@ -1,0 +1,19 @@
+# Manifest of the extension package (Blender 4.2+).
+# scripts/release.py fills in "wheels" (and the version range per Python version) when packing.
+schema_version = "1.0.0"
+
+id = "sublender"
+version = "2.2.0"
+name = "Sublender"
+tagline = "Import Substance sbsar materials and tweak them in Blender"
+maintainer = "xVanTuring <xVanTuring@foxmail.com>"
+type = "add-on"
+website = "https://github.com/xVanTuring/sublender"
+tags = ["Material"]
+
+blender_version_min = "4.2.0"
+
+license = ["SPDX:GPL-3.0-or-later"]
+
+[permissions]
+files = "Read sbsar packages and write the rendered textures"

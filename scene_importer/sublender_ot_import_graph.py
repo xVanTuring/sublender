@@ -39,15 +39,26 @@ class SublenderOTImportGraph(bpy.types.Operator):
         for importing_graph in importing_graphs:
             if not importing_graph.enable:
                 continue
+            if not self.import_one_graph(context, importing_graph):
+                importing_graph.enable = False
+                continue
             render_package.append(importing_graph.package_path)
-            self.import_one_graph(context, importing_graph)
+        if not render_package:
+            return {"CANCELLED"}
 
         bpy.ops.sublender.render_texture_async(
             issused_by_importing=True, package_paths="|".join(render_package)
         )
         return {"FINISHED"}
 
-    def import_one_graph(self, context, importing_graph: ImportingGraphItem):
+    def import_one_graph(self, context, importing_graph: ImportingGraphItem) -> bool:
+        sbs_graph = self.find_sbs_graph(importing_graph)
+        if sbs_graph is None:
+            self.report(
+                {"ERROR"},
+                "Graph {} is not found in {}".format(importing_graph.graph_url, importing_graph.package_path),
+            )
+            return False
 
         active_material_template = (
             self.material_template
@@ -70,7 +81,9 @@ class SublenderOTImportGraph(bpy.types.Operator):
             context
         ).active_graph = importing_graph.graph_url
 
-        clss_info, clss_name = self.find_sbs_graph_class(importing_graph, m_sublender)
+        clss_name, clss_info = property_group.ensure_graph_property_group(
+            sbs_graph, importing_graph.graph_url
+        )
 
         if preference.get_preferences().enable_visible_if:
             self.apply_visible_if_setting(clss_name, material)
@@ -79,22 +92,22 @@ class SublenderOTImportGraph(bpy.types.Operator):
 
         if importing_graph.preset_name != "":
             utils.apply_preset(material, importing_graph.preset_name)
+        return True
 
     def apply_visible_if_setting(self, clss_name, material):
         globalvar.eval_delegate_map[
             material.name
         ] = sbsar_import.helper_class.EvalDelegate(material.name, clss_name)
 
-    def find_sbs_graph_class(self, importing_graph: ImportingGraphItem, m_sublender):
-        sbs_graph = None
-        for graph in globalvar.sbsar_dict.get(m_sublender.package_path).graphs:
+    @staticmethod
+    def find_sbs_graph(importing_graph: ImportingGraphItem):
+        sbs_package = globalvar.sbsar_dict.get(importing_graph.package_path)
+        if sbs_package is None:
+            return None
+        for graph in sbs_package.graphs:
             if graph.pkgUrl == importing_graph.graph_url:
-                sbs_graph = graph
-                break
-        clss_name, clss_info = property_group.ensure_graph_property_group(
-            sbs_graph, importing_graph.graph_url
-        )
-        return clss_info, clss_name
+                return graph
+        return None
 
     def apply_template_to_material(self, active_material_template, clss_info, clss_name, material):
         graph_setting = getattr(material, clss_name)
@@ -122,12 +135,14 @@ class SublenderOTImportGraph(bpy.types.Operator):
             if output_info_usage.get(template_texture) is not None:
                 name = output_info_usage.get(template_texture)[0]
                 setattr(graph_setting, formatting.sb_output_to_prop(name), True)
-        workflow.inflate_template(material, self.material_template, True)
+        workflow.inflate_template(material, active_material_template, True)
 
     def apply_to_selected_object(self, importing_graph: ImportingGraphItem, material: bpy.types.Material):
         active_obj = bpy.context.view_layer.objects.active
-        if active_obj is not None:
-            active_obj.data.materials.append(material)
+        # Cameras, lights and empties have no material slots
+        data = getattr(active_obj, "data", None)
+        if data is not None and hasattr(data, "materials"):
+            data.materials.append(material)
 
     def build_material(self, importing_graph: ImportingGraphItem, active_material_template) -> bpy.types.Material:
         material = bpy.data.materials.new(importing_graph.material_name)
@@ -151,7 +166,10 @@ class SublenderOTImportGraph(bpy.types.Operator):
 
     def invoke(self, context, _):
         wm = context.window_manager
-        return wm.invoke_props_dialog(self, width=350, title="Import Setting")
+        if bpy.app.version >= (4, 1, 0):
+            return wm.invoke_props_dialog(self, width=350, title="Import Setting")
+        # "title" is only available since Blender 4.1
+        return wm.invoke_props_dialog(self, width=350)
 
     def draw(self, context):
         importing_graphs = props.scene.get_scene_setting(context).importing_graphs
