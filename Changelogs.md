@@ -11,6 +11,9 @@
 * fix: "Load Sbsar" for a missing package marked unrelated materials as missing
 * fix: per graph workflow template was ignored when importing several graphs
 * fix: assigning to a selected camera/light failed; dependencies broke with several Blender versions installed
+* fix: live update did not render after changing a color (or any value edited in a popup)
+* fix: textures of an unsaved file were stored with a relative path, broken once the file was saved
+* default sbsrender path: Adobe Substance 3D Designer install locations
 * live update now merges the changes made within "Seconds to wait for new render request"
 * automated tests: unit tests and tests inside real Blender builds, run in CI
 ## 2.1.1

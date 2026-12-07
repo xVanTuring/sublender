@@ -44,11 +44,18 @@ bash scripts/setup_dev.sh
 # Blender 测试：自动下载指定版本的 Blender 到 .cache/blender/ 并解压（不用系统安装的），
 # 用该 Blender 自带的 Python 装好依赖后后台跑 tests/blender
 bash scripts/run_blender_tests.sh 4.2        # 可传多个版本；不传默认跑 3.3 4.2 5.0 5.3
+
+# 端到端测试（需要装 Substance 3D Designer）：真实 sbsrender 渲染贴图、加载进材质、渲染材质库预览球。
+# 自动找 sbsrender，用 Designer 自带的 sbscooker 把它自带的几个 PBR 材质编译成 sbsar（.cache/e2e/sbsar）
+bash scripts/run_sbsrender_tests.sh 3.3 5.3  # 不传默认跑 4.2 5.0 5.3
+
+# 手动测试：打开下载的 Blender（带界面），直接加载仓库里的插件；配置和材质库都在 .cache/dev-home/<版本>，不碰自己的 Blender 配置
+bash scripts/run_blender_dev.sh 5.3
 ```
 
 - `.cache/`、`.venv/` 都在 `.gitignore` 里。
 - CI（`.github/workflows/test.yml`）在 Linux 上跑单元测试（Python 3.10/3.11/3.13）和 Blender 3.3/3.6/4.2/4.5/5.0/5.3 的测试。
-- Blender 测试用 `tests/fixtures/samples.py` 里合成的 sbsar（py7zr 现场打包），不需要真的 Substance 文件；sbsrender 渲染那一步没有自动化测试（需要 Substance 授权）。
+- Blender 测试用 `tests/fixtures/samples.py` 里合成的 sbsar（py7zr 现场打包），不需要真的 Substance 文件。`tests/blender/test_sbsrender.py` 只有设置了 `SUBLENDER_SBSRENDER` 和 `SUBLENDER_E2E_SBSAR` 才跑（`run_sbsrender_tests.sh` 会设置），CI 里没有 Substance，会跳过。
 - 在 Linux 实例里跑：`mac zsh -lc 'cd <项目路径> && bash scripts/run_blender_tests.sh 4.2'`（脚本、uv 都在 Mac 上执行）。
 - 打包：`python scripts/release.py`（`git archive` 当前分支 + 下载 wheel 塞进 `wheels/`）。`.gitattributes` 里的 `export-ignore` 决定哪些文件不进发布包。
 
@@ -60,6 +67,7 @@ bash scripts/run_blender_tests.sh 4.2        # 可传多个版本；不传默认
 - **`displacement_method`**：4.1 起在 `Material` 上，之前在 `material.cycles` 上。
 - **`invoke_props_dialog(title=...)`** 4.1 才有。
 - **Python 3.13（Blender 5.1+）**：不要依赖 `asyncio.get_event_loop()` 自动建循环，统一用 `async_loop.get_loop()`。
+- **属性的 update 回调里不要直接调用模态/异步算子**：回调也会在弹窗（取色器、下拉菜单、文件浏览器）里执行，在那里启动的模态算子会随弹窗一起被 Blender 丢掉。统一用 `async_loop.call_operator_later()`。asyncio 循环由 `bpy.app.timers` 驱动（`async_loop.ensure_async_loop()`），不是模态算子。
 - **子进程**：`asyncio.create_subprocess_exec` 不要 `stdout=PIPE` 又只 `wait()`，输出多了会卡死；要么 `DEVNULL`，要么 `communicate()`。
 - **依赖版本**：`requirement.txt` 是唯一来源（`scripts/build_wheel.py` 读它）。`py7zr` 必须 ≥ 1.0：0.20.x 依赖的 `pyppmd<1.2` 没有 Python 3.13 预编译包，Blender 5.1+ 的发布包做不出来。改版本后用 `uv pip install --dry-run --only-binary :all: --python <Blender 自带 python>` 确认 3.10/3.11/3.13 都能解析。
 - sbsar 的 xml 里，元素只有一个时 xmltodict 给的是字典而不是列表，`count="0"` 时子元素直接不存在。统一用 `sbsarlite._as_list()`。
