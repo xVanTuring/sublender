@@ -20,4 +20,6 @@ Sublender is a tool for blender loading sbsar file.
 bash scripts/setup_dev.sh                 # create .venv with the dev dependencies (needs uv)
 .venv/bin/python -m pytest                # unit tests, no Blender needed
 bash scripts/run_blender_tests.sh 4.2 5.3 # download Blender builds into .cache/ and run tests/blender
+bash scripts/run_sbsrender_tests.sh       # also render with the real sbsrender (needs Substance 3D Designer)
+bash scripts/run_blender_dev.sh 5.3       # open Blender with the add-on of this checkout for manual testing
 ```

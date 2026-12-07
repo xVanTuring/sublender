@@ -92,7 +92,9 @@ class RenderTextureBase:
         self.load_texture(output_file, output_id, output_dict)
 
     def load_texture(self, output_file: str, output_id: str, output_dict: dict[str, OutputInfoData]):
-        texture_path = bpy.path.relpath(output_file)
+        # Unsaved file: the textures are in the temp dir, a path relative to nothing breaks once
+        # the file is saved somewhere, keep it absolute
+        texture_path = bpy.path.relpath(output_file) if bpy.data.filepath else output_file
         output_info = output_dict.get(output_id)
         bl_img_name = formatting.gen_image_name(self.material_name, output_info)
         texture_image = bpy.data.images.get(bl_img_name)

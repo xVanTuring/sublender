@@ -317,6 +317,62 @@ class AsyncAndParsingTest(unittest.TestCase):
         self.assertIsNone(package)
         self.assertTrue(any("ERROR" in level for level, _ in reports))
 
+    def test_timer_drives_the_loop_until_tasks_are_done(self):
+        import asyncio
+
+        loop = async_loop.get_loop()
+
+        async def work():
+            for _ in range(3):
+                await asyncio.sleep(0)
+            return "done"
+
+        task = loop.create_task(work())
+        async_loop.ensure_async_loop()
+        try:
+            self.assertTrue(bpy.app.timers.is_registered(async_loop._timer_kick))
+            # Background mode runs no timers, call the callback like Blender would
+            for _ in range(20):
+                if async_loop._timer_kick() is None:
+                    break
+            else:
+                self.fail("the timer never stopped")
+            self.assertTrue(task.done())
+            self.assertEqual(task.result(), "done")
+        finally:
+            async_loop.erase_async_loop()
+        self.assertFalse(bpy.app.timers.is_registered(async_loop._timer_kick))
+
+
+class LiveUpdateTest(unittest.TestCase):
+    """Parameter changes must not start the modal operator in the context of the change:
+    inside the color picker popup it is dropped together with the popup."""
+
+    def setUp(self):
+        self.graph, self.clss_name, _ = helpers.register_wood()
+        self.material = helpers.new_material("Live", self.graph)
+        self.settings = getattr(self.material, self.clss_name)
+        self.calls = []
+        self.original = async_loop.call_operator_later
+        async_loop.call_operator_later = lambda context, op, **kwargs: self.calls.append((op, kwargs))
+        bpy.context.scene.sublender_settings.live_update = True
+
+    def tearDown(self):
+        async_loop.call_operator_later = self.original
+        bpy.context.scene.sublender_settings.live_update = False
+        helpers.cleanup()
+
+    def test_color_change_requests_a_render(self):
+        setattr(self.settings, prop(samples.UID_TINT), (0.1, 0.9, 0.1))
+        self.assertEqual(
+            self.calls, [("sublender.render_texture_async", {"input_id": samples.UID_TINT})]
+        )
+
+    def test_no_render_without_live_update(self):
+        bpy.context.scene.sublender_settings.live_update = False
+        setattr(self.settings, prop(samples.UID_TINT), (0.1, 0.9, 0.1))
+        self.assertEqual(self.calls, [])
+
 
 class ImportGraphTest(unittest.TestCase):
     """Runs SublenderOTImportGraph.import_one_graph without the dialog and the sbsrender step."""

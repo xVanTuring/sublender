@@ -3,7 +3,7 @@ import typing
 import bpy
 from bpy.props import BoolProperty, EnumProperty
 
-from .. import parser, globalvar, consts, ui, preference, props, formatting
+from .. import async_loop, parser, globalvar, consts, ui, preference, props, formatting
 from ..datatypes import GraphClassInfoData, GraphClassGroupInfoData, GraphClassOutputInfoData, OutputInfoData
 
 
@@ -180,22 +180,27 @@ def unregister_all():
     globalvar.eval_delegate_map.clear()
 
 
+def request_render(context, **operator_kwargs):
+    async_loop.call_operator_later(context, "sublender.render_texture_async", **operator_kwargs)
+
+
+def live_update_enabled(context) -> bool:
+    return props.get_scene_setting(context).live_update and not globalvar.applying_preset
+
+
 def sbsar_input_updated_uid(input_id: str):
     def fn(_, context):
-        if (
-                props.get_scene_setting(context).live_update
-                and not globalvar.applying_preset
-        ):
-            bpy.ops.sublender.render_texture_async(input_id=input_id)
+        if live_update_enabled(context):
+            request_render(context, input_id=input_id)
 
     return fn
 
 
 def sbsar_output_updated_name(sbs_id: str):
-    def sbsar_output_updated(self, _):
+    def sbsar_output_updated(self, context):
         prop_name = formatting.sb_output_to_prop(sbs_id)
         if getattr(self, consts.SBS_CONFIGURED) and getattr(self, prop_name):
-            bpy.ops.sublender.render_texture_async(texture_name=sbs_id)
+            request_render(context, texture_name=sbs_id)
 
     return sbsar_output_updated
 
@@ -207,12 +212,8 @@ def output_size_updated(self, context):
         # Triggers this callback again, the second call does the rendering
         setattr(self, consts.output_size_y, getattr(self, consts.output_size_x))
         return
-    if getattr(self, consts.update_when_sizing):
-        if (
-                props.get_scene_setting(context).live_update
-                and not globalvar.applying_preset
-        ):
-            bpy.ops.sublender.render_texture_async()
+    if getattr(self, consts.update_when_sizing) and live_update_enabled(context):
+        request_render(context)
 
 
 def generate_sub_panel(

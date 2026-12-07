@@ -30,10 +30,6 @@ import bpy
 
 log = logging.getLogger(__name__)
 
-# Keeps track of whether a loop-kicking operator is already running.
-_loop_kicking_operator_running = False
-
-
 _loop: typing.Optional[asyncio.AbstractEventLoop] = None
 
 
@@ -120,74 +116,73 @@ def kick_async_loop(*args) -> bool:
     return stop_after_this_kick
 
 
+# Seconds between two iterations of the event loop while tasks are pending.
+KICK_INTERVAL = 0.01
+
+
+def _timer_kick():
+    """``bpy.app.timers`` callback driving the event loop until no task is pending.
+
+    A timer does not belong to any window or region. The modal operator used before was dropped
+    by Blender when it had been started from a popup (color picker, dropdown menu), the pending
+    tasks then stalled until something else started the loop again.
+    """
+    try:
+        stop = kick_async_loop()
+    except Exception:  # noqa: BLE001 - never let the timer die silently
+        log.exception("Error while running the asyncio loop")
+        stop = True
+    if stop:
+        loop = get_loop()
+        # A task may have been created by a callback during the last iteration
+        if loop.is_closed() or all(task.done() for task in asyncio.all_tasks(loop=loop)):
+            log.debug("Stopped asyncio loop kicking")
+            return None
+    return KICK_INTERVAL
+
+
 def ensure_async_loop():
-    log.debug("Starting asyncio loop")
-    result = bpy.ops.asyncio.loop()
-    log.debug("Result of starting modal operator is %r", result)
+    if not bpy.app.timers.is_registered(_timer_kick):
+        log.debug("Starting asyncio loop")
+        bpy.app.timers.register(_timer_kick, first_interval=0.0)
 
 
 def erase_async_loop():
-    global _loop_kicking_operator_running
-
     log.debug("Erasing async loop")
-    _loop_kicking_operator_running = False
-    get_loop().stop()
+    if bpy.app.timers.is_registered(_timer_kick):
+        bpy.app.timers.unregister(_timer_kick)
+    loop = get_loop()
+    # stop() on a loop which is not running makes the next run stop right away
+    if loop.is_running():
+        loop.stop()
 
 
-class AsyncLoopModalOperator(bpy.types.Operator):
-    bl_idname = "asyncio.loop"
-    bl_label = "Runs the asyncio main loop"
+def call_operator_later(context, operator_id: str, **operator_kwargs):
+    """Run an (asynchronous) operator from a property update callback.
 
-    timer = None
-    log = logging.getLogger(__name__ + ".SublenderAsyncLoopModalOperator")
+    Update callbacks also run inside popups (color picker, dropdown menus, file browser). A modal
+    operator started there is dropped by Blender together with the popup, so the operator is
+    started by a timer, outside of the popup, in the window the change was made in.
+    """
+    window = getattr(context, "window", None)
+    category, name = operator_id.split(".")
 
-    def __del__(self):
-        global _loop_kicking_operator_running
+    def start():
+        wm = bpy.context.window_manager
+        target = window if window is not None and window in wm.windows[:] else None
+        if target is None and len(wm.windows) > 0:
+            target = wm.windows[0]
+        if target is None:
+            return None
+        operator = getattr(getattr(bpy.ops, category), name)
+        try:
+            with bpy.context.temp_override(window=target):
+                operator(**operator_kwargs)
+        except Exception:  # noqa: BLE001 - a timer must not raise
+            log.exception("Failed to run %s", operator_id)
+        return None
 
-        # This can be required when the operator is running while Blender
-        # (re)loads a file. The operator then doesn't get the chance to
-        # finish the async tasks, hence stop_after_this_kick is never True.
-        _loop_kicking_operator_running = False
-
-    def execute(self, context):
-        return self.invoke(context, None)
-
-    def invoke(self, context, _):
-        global _loop_kicking_operator_running
-
-        if _loop_kicking_operator_running:
-            self.log.debug("Another loop-kicking operator is already running.")
-            return {"PASS_THROUGH"}
-
-        context.window_manager.modal_handler_add(self)
-        _loop_kicking_operator_running = True
-
-        wm = context.window_manager
-        self.timer = wm.event_timer_add(0.00001, window=context.window)
-        return {"RUNNING_MODAL"}
-
-    def modal(self, context, event):
-        global _loop_kicking_operator_running
-
-        # If _loop_kicking_operator_running is set to False, someone called
-        # erase_async_loop(). This is a signal that we really should stop
-        # running.
-        if not _loop_kicking_operator_running:
-            return {"FINISHED"}
-
-        if event.type != "TIMER":
-            return {"PASS_THROUGH"}
-
-        # self.log.debug('KICKING LOOP')
-        stop_after_this_kick = kick_async_loop()
-        if stop_after_this_kick:
-            context.window_manager.event_timer_remove(self.timer)
-            _loop_kicking_operator_running = False
-
-            self.log.debug("Stopped asyncio loop kicking")
-            return {"FINISHED"}
-
-        return {"RUNNING_MODAL"}
+    bpy.app.timers.register(start, first_interval=0.0)
 
 
 # noinspection PyAttributeOutsideInit
@@ -308,8 +303,8 @@ class AsyncModalOperatorMixin:
 
 
 def register():
-    bpy.utils.register_class(AsyncLoopModalOperator)
+    pass
 
 
 def unregister():
-    bpy.utils.unregister_class(AsyncLoopModalOperator)
+    erase_async_loop()
