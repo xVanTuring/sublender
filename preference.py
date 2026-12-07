@@ -15,15 +15,24 @@ from . import consts
 default_library_path = os.path.expanduser("~/Documents/Sublender")
 
 if platform.system() == "Linux":
-    default_sbsrender_path = "/opt/Allegorithmic/Substance_Designer/sbsrender"
+    sbsrender_candidates = (
+        "/opt/Adobe/Adobe_Substance_3D_Designer/sbsrender",
+        "/opt/Allegorithmic/Substance_Designer/sbsrender",
+    )
 elif platform.system() == "Windows":
-    default_sbsrender_path = (
-        "C:\\Program Files\\Allegorithmic\\Substance Designer\\sbsrender.exe"
+    sbsrender_candidates = (
+        "C:\\Program Files\\Adobe\\Adobe Substance 3D Designer\\sbsrender.exe",
+        "C:\\Program Files\\Allegorithmic\\Substance Designer\\sbsrender.exe",
     )
 else:
-    default_sbsrender_path = (
-        "/Applications/Substance Designer.app/Contents/MacOS/sbsrender"
+    sbsrender_candidates = (
+        "/Applications/Adobe Substance 3D Designer.app/Contents/MacOS/sbsrender",
+        "/Applications/Substance Designer.app/Contents/MacOS/sbsrender",
     )
+# The first installed one, the newest install location otherwise
+default_sbsrender_path = next(
+    (path for path in sbsrender_candidates if os.path.exists(path)), sbsrender_candidates[0]
+)
 
 
 def output_size_x_updated(self, _):

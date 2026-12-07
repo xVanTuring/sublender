@@ -532,12 +532,13 @@ def ensure_library():
 
 def load_library():
     config_file = get_sublender_library_config_file()
-    try:
-        with open(config_file, "r", encoding="utf-8") as f:
-            data = json.load(f)
-    except (OSError, ValueError) as e:
-        log.error("Failed to load library config %s: %s", config_file, e)
-        data = None
+    data = None
+    if os.path.exists(config_file):  # does not exist yet the first time the library is used
+        try:
+            with open(config_file, "r", encoding="utf-8") as f:
+                data = json.load(f)
+        except (OSError, ValueError) as e:
+            log.error("Failed to load library config %s: %s", config_file, e)
     if not isinstance(data, dict) or not isinstance(data.get("materials"), dict):
         data = {"materials": {}, "version": "0.1.1"}
     globalvar.library = data
