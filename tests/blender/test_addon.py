@@ -285,6 +285,24 @@ class LibraryTest(unittest.TestCase):
     def test_safe_name(self):
         self.assertEqual(sublender_library.safe_name("Preset", ["Preset.001", "Preset"]), "Preset.002")
 
+    def test_safe_folder_name(self):
+        self.assertEqual(sublender_library.safe_folder_name('Wood: "Oak"/v2?'), "Wood_ _Oak__v2_")
+        self.assertEqual(sublender_library.safe_folder_name(".."), "graph")
+        self.assertEqual(sublender_library.safe_folder_name("Bricks 001"), "Bricks 001")
+
+    def test_flat_image_for_missing_maps(self):
+        path = os.path.join(tempfile.mkdtemp(), "metallic.png")
+        images = len(bpy.data.images)
+        sublender_library.write_flat_image(path, (0.5, 0.5, 1.0, 1.0))
+        self.assertEqual(len(bpy.data.images), images)
+        image = bpy.data.images.load(path)
+        try:
+            self.assertEqual(tuple(image.size), (4, 4))
+            self.assertAlmostEqual(image.pixels[0], 0.5, delta=0.01)
+            self.assertAlmostEqual(image.pixels[2], 1.0, delta=0.01)
+        finally:
+            bpy.data.images.remove(image)
+
 
 class EngineTest(unittest.TestCase):
     def test_eevee_engine_id(self):
@@ -344,6 +362,25 @@ class AsyncAndParsingTest(unittest.TestCase):
         self.assertFalse(bpy.app.timers.is_registered(async_loop._timer_kick))
 
 
+class CancelTest(unittest.TestCase):
+    @unittest.skipUnless(os.path.exists("/bin/sleep"), "needs /bin/sleep")
+    def test_cancel_kills_the_render_process(self):
+        import asyncio
+        import time
+
+        from sublender.render import texture_render_base
+
+        loop = async_loop.get_loop()
+        task = loop.create_task(texture_render_base.run_sbsrender("/bin/sleep", ["30"]))
+        # Let the process start
+        loop.run_until_complete(asyncio.sleep(0.2))
+        start = time.monotonic()
+        async_loop.cancel_all_tasks()
+        self.assertLess(time.monotonic() - start, 2.0)
+        self.assertTrue(task.cancelled())
+        self.assertEqual([t for t in asyncio.all_tasks(loop=loop) if not t.done()], [])
+
+
 class LiveUpdateTest(unittest.TestCase):
     """Parameter changes must not start the modal operator in the context of the change:
     inside the color picker popup it is dropped together with the popup."""
@@ -364,8 +401,10 @@ class LiveUpdateTest(unittest.TestCase):
 
     def test_color_change_requests_a_render(self):
         setattr(self.settings, prop(samples.UID_TINT), (0.1, 0.9, 0.1))
+        # The changed material, not the active one
         self.assertEqual(
-            self.calls, [("sublender.render_texture_async", {"input_id": samples.UID_TINT})]
+            self.calls,
+            [("sublender.render_texture_async", {"target_material": "Live", "input_id": samples.UID_TINT})],
         )
 
     def test_no_render_without_live_update(self):

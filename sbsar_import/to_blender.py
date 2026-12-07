@@ -9,6 +9,7 @@ from .. import preference, parser, globalvar, consts, property_group
 
 async def load_sbsars_async(report=None):
     preferences = preference.get_preferences()
+    # Names only: a material may be removed while the packages are parsed
     sb_materials = []
     sbs_package_set = set()
 
@@ -21,18 +22,22 @@ async def load_sbsars_async(report=None):
                 and (m_sublender.package_path != "")
         ):
             m_sublender.package_loaded = False
-            sb_materials.append(material)
+            sb_materials.append(material.name)
             sbs_package_set.add(m_sublender.package_path)
     load_queue = []
     for fp in sbs_package_set:
         load_queue.append(load_sbsar_to_dict_async(fp, report))
     await asyncio.gather(*load_queue)
-    for material in sb_materials:
-        m_sublender = material.sublender
+    for material_name in sb_materials:
+        material = bpy.data.materials.get(material_name)
+        if material is None:
+            continue
         await gen_clss_from_material_async(
             material, preferences.enable_visible_if, False, report
         )
-        m_sublender.package_loaded = True
+        material = bpy.data.materials.get(material_name)
+        if material is not None:
+            material.sublender.package_loaded = True
 
 
 async def gen_clss_from_material_async(

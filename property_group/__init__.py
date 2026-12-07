@@ -1,3 +1,4 @@
+import logging
 import typing
 
 import bpy
@@ -6,13 +7,25 @@ from bpy.props import BoolProperty, EnumProperty
 from .. import async_loop, parser, globalvar, consts, ui, preference, props, formatting
 from ..datatypes import GraphClassInfoData, GraphClassGroupInfoData, GraphClassOutputInfoData, OutputInfoData
 
+log = logging.getLogger(__name__)
+
 
 def ensure_graph_property_group(
         sbs_graph: parser.sbsarlite.SbsarGraphData, graph_url: str
 ) -> typing.Tuple[str, GraphClassInfoData]:
     clss_name = formatting.gen_clss_name(graph_url)
-    if globalvar.graph_clss.get(clss_name) is not None:
-        return clss_name, globalvar.graph_clss.get(clss_name)
+    existing = globalvar.graph_clss.get(clss_name)
+    if existing is not None:
+        # The class is identified by the graph url only (stored in .blend files, can't change):
+        # graphs of different packages with the same url share the class of the first one.
+        if [i.identifier for i in existing.input] != [i.identifier for i in sbs_graph.inputs] or [
+            o.name for o in existing.output_info.list
+        ] != [o.identifier for o in sbs_graph.outputs]:
+            log.warning(
+                "Another package with a different graph %s is already loaded, its parameters are used",
+                graph_url,
+            )
+        return clss_name, existing
 
     all_inputs = sbs_graph.inputs
     all_outputs = sbs_graph.outputs
@@ -180,8 +193,11 @@ def unregister_all():
     globalvar.eval_delegate_map.clear()
 
 
-def request_render(context, **operator_kwargs):
-    async_loop.call_operator_later(context, "sublender.render_texture_async", **operator_kwargs)
+def request_render(graph_setting, context, **operator_kwargs):
+    """Render the material owning ``graph_setting``, which is not always the active one."""
+    async_loop.call_operator_later(
+        context, "sublender.render_texture_async", target_material=graph_setting.id_data.name, **operator_kwargs
+    )
 
 
 def live_update_enabled(context) -> bool:
@@ -189,9 +205,9 @@ def live_update_enabled(context) -> bool:
 
 
 def sbsar_input_updated_uid(input_id: str):
-    def fn(_, context):
+    def fn(self, context):
         if live_update_enabled(context):
-            request_render(context, input_id=input_id)
+            request_render(self, context, input_id=input_id)
 
     return fn
 
@@ -200,7 +216,7 @@ def sbsar_output_updated_name(sbs_id: str):
     def sbsar_output_updated(self, context):
         prop_name = formatting.sb_output_to_prop(sbs_id)
         if getattr(self, consts.SBS_CONFIGURED) and getattr(self, prop_name):
-            request_render(context, texture_name=sbs_id)
+            request_render(self, context, texture_name=sbs_id)
 
     return sbsar_output_updated
 
@@ -213,7 +229,7 @@ def output_size_updated(self, context):
         setattr(self, consts.output_size_y, getattr(self, consts.output_size_x))
         return
     if getattr(self, consts.update_when_sizing) and live_update_enabled(context):
-        request_render(context)
+        request_render(self, context)
 
 
 def generate_sub_panel(

@@ -64,10 +64,7 @@ del _name
 
 
 class FakeTextureRenderer(Collector, RenderTextureBase):
-    def __init__(self):
-        Collector.__init__(self)
-        # Class level list in RenderTextureBase, keep it per instance
-        self.process_list = []
+    pass
 
 
 class FakePreviewRenderer(Collector):
@@ -77,12 +74,8 @@ class FakePreviewRenderer(Collector):
     preset_name = ""
     library_uid = ""
 
-    def __init__(self):
-        Collector.__init__(self)
-        self.process_list = []
 
-
-for _name in ("render_map", "render_graph", "run_async", "import_graph_to_library"):
+for _name in ("render_map", "render_graph", "_render_preview", "run_async", "import_graph_to_library"):
     setattr(FakePreviewRenderer, _name, sublender_library.SublenderOTRenderPreviewAsync.__dict__[_name])
 del _name
 
@@ -173,7 +166,7 @@ class SbsrenderTextureTest(unittest.TestCase):
             with self.subTest(sbsar=os.path.basename(path)):
                 graph, item, material = self.import_material(path)
                 renderer = FakeTextureRenderer()
-                run(renderer.do_import_graph(self.preferences, item))
+                run(renderer.do_import_graph(self.preferences, item.material_name))
                 self.assertEqual(renderer.errors(), [])
                 usages = {o.usages[0] for o in self.check_textures(material, (256, 256)) if o.usages}
                 # The usual PBR outputs of the template are all connected
@@ -184,7 +177,7 @@ class SbsrenderTextureTest(unittest.TestCase):
         path = SBSAR_FILES[0]
         graph, item, material = self.import_material(path)
         renderer = FakeTextureRenderer()
-        run(renderer.do_import_graph(self.preferences, item))
+        run(renderer.do_import_graph(self.preferences, item.material_name))
         outputs = self.check_textures(material, (256, 256))
         by_usage = {o.usages[0]: o for o in outputs if o.usages}
         base_color = by_usage["baseColor"]
@@ -223,14 +216,14 @@ class SbsrenderTextureTest(unittest.TestCase):
         setattr(settings, consts.output_size_x, "9")
         setattr(settings, consts.output_size_y, "7")
         renderer = FakeTextureRenderer()
-        run(renderer.do_import_graph(self.preferences, item))
+        run(renderer.do_import_graph(self.preferences, item.material_name))
         self.assertEqual(renderer.errors(), [])
         self.check_textures(material, (512, 128))
 
     def test_render_one_texture(self):
         graph, item, material = self.import_material(SBSAR_FILES[0])
         renderer = FakeTextureRenderer()
-        run(renderer.do_import_graph(self.preferences, item))
+        run(renderer.do_import_graph(self.preferences, item.material_name))
         normal = next(o for o in self.enabled_outputs(material) if o.usages and o.usages[0] == "normal")
         path = os.path.join(render.texture_output_dir(material.name), normal.name + ".png")
         os.remove(path)
@@ -244,7 +237,7 @@ class SbsrenderTextureTest(unittest.TestCase):
         graph, item, material = self.import_material(SBSAR_FILES[0])
         material.sublender.package_path = os.path.join(tempfile.mkdtemp(), "missing.sbsar")
         renderer = FakeTextureRenderer()
-        run(renderer.do_import_graph(self.preferences, item))
+        run(renderer.do_import_graph(self.preferences, item.material_name))
         self.assertTrue(renderer.errors())
 
 

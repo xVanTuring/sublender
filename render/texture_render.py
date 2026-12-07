@@ -5,9 +5,9 @@ import logging
 import bpy
 from bpy.props import StringProperty, BoolProperty
 
-from .texture_render_base import RenderTextureBase
+from .texture_render_base import RenderTextureBase, material_lock
 from .. import utils, async_loop, preference, globalvar
-from ..props.scene import get_scene_setting, ImportingGraphItem
+from ..props.scene import get_scene_setting
 
 log = logging.getLogger(__name__)
 
@@ -35,27 +35,33 @@ class SublenderOTRenderTexture(
 
     input_id: StringProperty(default="")
 
-    def clean(self, context):
-        self.do_clean()
+    target_material: StringProperty(default="")
+    """
+    material to render, the active material when empty
+    """
 
     def invoke(self, context, event):
         if self.issused_by_importing:
-            self.task_id = self.package_paths
+            # Names only: the collection may be cleared by another import while this one renders
+            self.importing_materials = [
+                item.material_name for item in get_scene_setting(context).importing_graphs if item.enable
+            ]
         else:
-            material_inst = utils.find_active_material(context)
+            material_inst = bpy.data.materials.get(self.target_material) if self.target_material else None
+            if material_inst is None:
+                material_inst = utils.find_active_material(context)
             if material_inst is None:
                 self.report({"WARNING"}, "No material is selected or given")
                 return {"CANCELLED"}
             self.material_name = material_inst.name
-            self.task_id = self.material_name
         return async_loop.AsyncModalOperatorMixin.invoke(self, context, event)
 
     async def _import_graph(self, context):
         preferences = preference.get_preferences()
-        importing_graph_items: list[ImportingGraphItem] = get_scene_setting(context).importing_graphs
         start = datetime.datetime.now()
-        for importing_graph in importing_graph_items:
-            await self.do_import_graph(preferences, importing_graph)
+        for material_name in self.importing_materials:
+            async with material_lock(material_name):
+                await self.do_import_graph(preferences, material_name)
         end = datetime.datetime.now()
         log.debug("Import Graph Completed in {} seconds".format(end - start))
         self.report(
@@ -77,12 +83,19 @@ class SublenderOTRenderTexture(
             await asyncio.sleep(preferences.render_delay)
             if globalvar.render_request_counter.get(key) != request_id:
                 return
-            input_ids = globalvar.render_pending_inputs.pop(key, {self.input_id})
 
-        self.report({"INFO"}, "Starting Render")
-        start = datetime.datetime.now()
+        # One render of a material at a time: two sbsrender processes would write the same files
+        async with material_lock(self.material_name):
+            if self.texture_name == "":
+                if globalvar.render_request_counter.get(key) != request_id:
+                    # A newer request arrived while the previous render was running, it renders
+                    # the inputs changed by this one too
+                    return
+                input_ids = globalvar.render_pending_inputs.pop(key, {self.input_id})
 
-        await self.do_update_texture(preferences, self.texture_name, input_ids)
+            self.report({"INFO"}, "Starting Render")
+            start = datetime.datetime.now()
+            await self.do_update_texture(preferences, self.texture_name, input_ids)
         end = datetime.datetime.now()
         self.report(
             {"INFO"},

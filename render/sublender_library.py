@@ -3,6 +3,7 @@ import json
 import logging
 import os
 import pathlib
+import re
 import shutil
 from typing import List
 
@@ -15,6 +16,40 @@ from .. import async_loop, utils, parser, globalvar, consts, preference, propert
 log = logging.getLogger(__name__)
 
 default_usage_list = ["baseColor", "metallic", "roughness", "normal"]
+# Neutral maps for the preview template when a graph has no output of that usage
+default_usage_color = {
+    "baseColor": (0.8, 0.8, 0.8, 1.0),
+    "metallic": (0.0, 0.0, 0.0, 1.0),
+    "roughness": (0.5, 0.5, 0.5, 1.0),
+    "normal": (0.5, 0.5, 1.0, 1.0),
+}
+
+_preview_lock_instance: asyncio.Lock | None = None
+
+
+def _preview_lock() -> asyncio.Lock:
+    global _preview_lock_instance
+    if _preview_lock_instance is None:
+        _preview_lock_instance = asyncio.Lock()
+    return _preview_lock_instance
+
+
+def safe_folder_name(name: str) -> str:
+    """``name`` usable as a single folder name on every platform."""
+    cleaned = re.sub(r'[<>:"/\\|?*\x00-\x1f]', "_", name).strip(" .")
+    return cleaned or "graph"
+
+
+def write_flat_image(path: str, color, size: int = 4):
+    """Write a small single color PNG."""
+    image = bpy.data.images.new("sublender_flat_map", size, size, alpha=False)
+    try:
+        image.pixels[:] = list(color) * (size * size)
+        image.filepath_raw = path
+        image.file_format = "PNG"
+        image.save()
+    finally:
+        bpy.data.images.remove(image)
 
 
 def eevee_engine_id() -> str:
@@ -99,21 +134,12 @@ class SublenderOTRenderPreviewAsync(
     invert_normal: BoolProperty(default=False)
     cloth_template: BoolProperty(default=False)
 
-    process_list = list()
-    task_id = "SublenderOTRenderPreviewAsync"
-
-    def clean(self, _):
-        while self.process_list:
-            process: asyncio.subprocess.Process = self.process_list.pop()
-            if process.returncode is None:
-                process.terminate()
-
     def invoke(self, context, event):
         return async_loop.AsyncModalOperatorMixin.invoke(self, context, event)
 
-    async def render_map(self, cmd_list: List[str]):
+    async def render_map(self, cmd_list: List[str]) -> int:
         sbs_render_path = preference.get_preferences().sbs_render
-        await self.run_async(sbs_render_path, cmd_list)
+        return await self.run_async(sbs_render_path, cmd_list)
 
     async def render_graph(
             self, package_path, param_list, pkg_url, is_preset=False, category=""
@@ -145,7 +171,8 @@ class SublenderOTRenderPreviewAsync(
             label = current_graph.label
             if label == "":
                 label = bpy.utils.escape_identifier(pkg_url).replace("://", "")
-            uu_key = "{}_{}".format(label, package_info.asmuid)
+            # The key is also the folder of the material in the library
+            uu_key = "{}_{}".format(safe_folder_name(label), package_info.asmuid)
             existed_material = globalvar.library["materials"].get(uu_key)
             if existed_material is not None:
                 self.report({"WARNING"}, "Package has already been imported!")
@@ -153,6 +180,23 @@ class SublenderOTRenderPreviewAsync(
         else:
             uu_key = self.library_uid
 
+        # Every preview uses the same template folder and output file: one at a time
+        async with _preview_lock():
+            return await self._render_preview(
+                package_path, param_list, pkg_url, is_preset, category, package_info, current_graph,
+                build_list, label, uu_key,
+            )
+
+    async def _render_preview(
+            self, package_path, param_list, pkg_url, is_preset, category, package_info, current_graph,
+            build_list, label, uu_key,
+    ):
+        render_dir = get_sublender_library_render_dir()
+        # The template loads these files: never let it pick up the maps of the previous material
+        for usage in default_usage_list:
+            stale = os.path.join(render_dir, usage + ".png")
+            if os.path.exists(stale):
+                os.remove(stale)
         worker_list = []
         for output in build_list:
             per_output_cmd = param_list[:]
@@ -162,24 +206,16 @@ class SublenderOTRenderPreviewAsync(
             per_output_cmd.append(output[1])
             worker_list.append(self.render_map(per_output_cmd))
 
-        await asyncio.gather(*worker_list)
-        if self.cloth_template:
-            blender_file = get_sublender_library_render_dir(
-                consts.sublender_cloth_template_file
-            )
-        else:
-            blender_file = get_sublender_library_render_dir(
-                consts.sublender_default_template_file
-            )
-        if self.invert_normal:
-            if self.cloth_template:
-                blender_file = get_sublender_library_render_dir(
-                    consts.sublender_cloth_template_invert_file
-                )
-            else:
-                blender_file = get_sublender_library_render_dir(
-                    consts.sublender_template_invert_file
-                )
+        return_codes = await asyncio.gather(*worker_list)
+        if any(code != 0 for code in return_codes):
+            self.report({"ERROR"}, "sbsrender failed to render the maps of {}".format(pkg_url))
+            return None, None
+        rendered = {output[1] for output in build_list}
+        for usage in default_usage_list:
+            if usage not in rendered:
+                write_flat_image(os.path.join(render_dir, usage + ".png"), default_usage_color[usage])
+        template_type = "cloth" if self.cloth_template else "shader_ball"
+        blender_file = get_sublender_library_render_dir(template_file_name(template_type, self.invert_normal))
 
         sublender_preview_img_file = get_sublender_library_render_dir("out1.png")
         if os.path.exists(sublender_preview_img_file):
@@ -237,17 +273,17 @@ class SublenderOTRenderPreviewAsync(
         generate_preview()
         return uu_key, current_graph
 
-    async def run_async(self, exec_path: str, cmd_list: List[str]):
+    async def run_async(self, exec_path: str, cmd_list: List[str]) -> int:
         # Never PIPE stdout without reading it: the child blocks once the pipe buffer is full.
         process = await asyncio.create_subprocess_exec(
             exec_path, *cmd_list, stdout=asyncio.subprocess.DEVNULL
         )
-        self.process_list.append(process)
         try:
             await process.wait()
-        finally:
-            if process in self.process_list:
-                self.process_list.remove(process)
+        except asyncio.CancelledError:
+            if process.returncode is None:
+                process.kill()
+            raise
         if process.returncode != 0:
             log.warning("%s exited with code %s", exec_path, process.returncode)
         return process.returncode
@@ -343,8 +379,10 @@ class SublenderOTRemoveMaterial(bpy.types.Operator):
         )
         if len(current_mat_list) > 0:
             library_preference.active_material = current_mat_list[0][0]
-        material_dir = os.path.join(get_sublender_library_dir(), active_material)
-        if os.path.isdir(material_dir):
+        library_dir = os.path.realpath(get_sublender_library_dir())
+        material_dir = os.path.realpath(os.path.join(library_dir, active_material))
+        # Never delete anything outside the library, whatever the key contains
+        if os.path.dirname(material_dir) == library_dir and os.path.isdir(material_dir):
             shutil.rmtree(material_dir, ignore_errors=True)
         return {"FINISHED"}
 
@@ -377,10 +415,14 @@ class SublenderOTSaveAsPreset(bpy.types.Operator):
 
     def execute(self, _):
         mat = bpy.data.materials.get(self.material_name)
+        if mat is None:
+            return {"CANCELLED"}
         self.library_uid = mat.sublender.library_uid
-        globalvar.library["materials"].get(self.library_uid)["presets"][
-            self.preset_name
-        ] = generate_preset(self.preset_name, self.material_name)
+        library_material = globalvar.library["materials"].get(self.library_uid)
+        if library_material is None:
+            self.report({"WARNING"}, "Material is not in the library")
+            return {"CANCELLED"}
+        library_material["presets"][self.preset_name] = generate_preset(self.preset_name, self.material_name)
         bpy.ops.sublender.render_preview_async(
             library_uid=self.library_uid, preset_name=self.preset_name
         )
@@ -466,8 +508,11 @@ def generate_preset(preset_name: str, material_name: str):
         value = command_line.get_input_value(graph_setting, input_info)
         if value is None:
             continue
-        if input_info.type == parser.sbsarlite.SBSARTypeEnum.IMAGE and value == "":
-            continue
+        if input_info.type == parser.sbsarlite.SBSARTypeEnum.IMAGE:
+            if value == "":
+                continue
+            # Presets are used from other .blend files and the library render: no "//" paths
+            value = bpy.path.abspath(value)
         preset_parameters.append(
             {
                 "identifier": input_info.identifier,
@@ -480,44 +525,20 @@ def generate_preset(preset_name: str, material_name: str):
     return preset_config
 
 
+def template_file_name(template_type: str, inverted_normal: bool) -> str:
+    """Name of a preview template inside the library's template folder."""
+    return os.path.basename(consts.get_template(template_type, inverted_normal, False))
+
+
 def ensure_template_render_env(old=False, force=False):
-    sublender_library_dir = get_sublender_library_dir()
-    sublender_library_render_dir = os.path.join(sublender_library_dir, "template")
-    pathlib.Path(sublender_library_render_dir).mkdir(parents=True, exist_ok=True)
-
-    sublender_library_render_template_file = os.path.join(
-        sublender_library_render_dir, "preview_template.blend"
-    )
-    sublender_library_render_template_invert_file = os.path.join(
-        sublender_library_render_dir, "preview_template_invert.blend"
-    )
-
-    sublender_library_render_cloth_template_file = os.path.join(
-        sublender_library_render_dir, "preview_cloth_template.blend"
-    )
-    sublender_library_render_cloth_template_invert_file = os.path.join(
-        sublender_library_render_dir, "preview_cloth_template_invert.blend"
-    )
-    if force or not os.path.exists(sublender_library_render_template_file):
-        shutil.copy(
-            consts.get_template("shader_ball", False, old),
-            sublender_library_render_template_file,
-        )
-    if force or not os.path.exists(sublender_library_render_template_invert_file):
-        shutil.copy(
-            consts.get_template("shader_ball", True, old),
-            sublender_library_render_template_invert_file,
-        )
-    if force or not os.path.exists(sublender_library_render_cloth_template_file):
-        shutil.copy(
-            consts.get_template("cloth", False, old),
-            sublender_library_render_cloth_template_file,
-        )
-    if force or not os.path.exists(sublender_library_render_cloth_template_invert_file):
-        shutil.copy(
-            consts.get_template("cloth", True, old),
-            sublender_library_render_cloth_template_invert_file,
-        )
+    """Copy the preview templates shipped with the add-on into the library's template folder."""
+    render_dir = get_sublender_library_render_dir()
+    pathlib.Path(render_dir).mkdir(parents=True, exist_ok=True)
+    for template_type in ("shader_ball", "cloth"):
+        for inverted_normal in (False, True):
+            target = os.path.join(render_dir, template_file_name(template_type, inverted_normal))
+            if force or not os.path.exists(target):
+                shutil.copy(consts.get_template(template_type, inverted_normal, old), target)
 
 
 def ensure_library_config():

@@ -13,10 +13,26 @@ def _array_length(graph_setting, prop: str) -> int:
 
 
 def apply_preset(material, preset_name: str):
+    """Set the parameters of ``material`` to the values of a library preset.
+
+    Live update is suspended meanwhile, the caller renders once afterwards.
+    """
+    previous = globalvar.applying_preset
+    globalvar.applying_preset = True
+    try:
+        _apply_preset(material, preset_name)
+    finally:
+        globalvar.applying_preset = previous
+
+
+def _apply_preset(material, preset_name: str):
     material_id = material.sublender.library_uid
     clss_name = formatting.gen_clss_name(material.sublender.graph_url)
-    graph_setting = getattr(material, clss_name)
     clss_info = globalvar.graph_clss.get(clss_name)
+    if clss_info is None or not hasattr(material, clss_name):
+        logger.warning("Graph %s of material %s is not loaded", material.sublender.graph_url, material.name)
+        return
+    graph_setting = getattr(material, clss_name)
     prop_input_map = clss_info.prop_input_map
     material_info = globalvar.library["materials"].get(material_id)
     if material_info is None:
