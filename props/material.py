@@ -1,12 +1,12 @@
 import bpy
 from bpy.props import StringProperty, BoolProperty, EnumProperty
 
-from .. import globalvar
+from .. import async_loop, globalvar
 
 
-def package_path_updated(self, _):
+def package_path_updated(self, context):
     if self.package_missing:
-        bpy.ops.sublender.load_missing_sbsar(sbsar_path=self.package_path)
+        async_loop.call_operator_later(context, "sublender.load_missing_sbsar", sbsar_path=self.package_path)
 
 
 class SublenderMaterialSetting(bpy.types.PropertyGroup):
