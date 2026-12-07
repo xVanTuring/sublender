@@ -1,8 +1,8 @@
 import bpy
 
-from . import workflow, material, image, sublender_update, startup
+from . import workflow, material, image, startup
 
-mod_list = [workflow, material, image, sublender_update, startup]
+mod_list = [workflow, material, image, startup]
 
 
 def register():

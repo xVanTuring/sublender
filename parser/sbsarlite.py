@@ -202,19 +202,6 @@ def parse_input(raw: OrderedDict) -> SbsarGraphInputData:
 
     if raw.get("inputgui") is not None:
         parse_gui(raw["inputgui"], parsed_input.type, parsed_input)
-    else:
-        # prevent any error
-        parsed_input.widget = None
-        parsed_input.label = None
-        parsed_input.visibleIf = None
-        parsed_input.group = None
-        parsed_input.min = None
-        parsed_input.max = None
-        parsed_input.step = None
-        parsed_input.clamp = None
-        parsed_input.label0 = None
-        parsed_input.label1 = None
-        parsed_input.combo_items = None
 
     if raw.get("@alteroutputs") is not None:
         alteroutputs = raw.get("@alteroutputs").split(",")

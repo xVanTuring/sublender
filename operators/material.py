@@ -43,7 +43,6 @@ class SublenderOTLoadMissingSbsar(
     bl_label = "Load Sbsar"
     bl_description = "Load Sbsar"
     sbsar_path: StringProperty()
-    task_id = "Sublender_Load_Missing_SBSAR"
 
     async def async_execute(self, _):
         preferences = get_preferences()

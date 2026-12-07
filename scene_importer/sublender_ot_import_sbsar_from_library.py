@@ -15,7 +15,6 @@ class SublenderOTImportSbsarFromLibrary(async_loop.AsyncModalOperatorMixin, bpy.
     bl_idname = "sublender.import_sbsar_from_library"
     bl_label = "Import"
     bl_description = "Import"
-    task_id = "SublenderOTImportSbsarFromLibrary"
     sbsar_path = ""
     pkg_url = ""
 

@@ -23,7 +23,6 @@ class SublenderOTImportSbsar(async_loop.AsyncModalOperatorMixin, bpy.types.Opera
     bl_idname = "sublender.import_sbsar"
     bl_label = "Import"
     bl_description = "Import"
-    task_id = "SublenderOTImportSbsar"
     sbsar_paths: StringProperty()
 
     @classmethod
