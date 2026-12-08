@@ -1,4 +1,7 @@
 ## 2.2.0
+* render with the free Substance 3D Integration Tools (the engine of Adobe's Blender add-on), no Substance Designer
+  needed: the package stays loaded and only the changed parameters are sent, changing a parameter renders about
+  10 times faster than with sbsrender. Chosen automatically when installed (preferences: Renderer)
 * support Blender 4.2 - 5.3: extension package (`blender_manifest.toml`), Python 3.13, EEVEE engine name,
   `displacement_method`, no dict access to properties (Blender 5.0)
 * fix: slider range/step, toggle buttons and combo boxes were not parsed since 2.1 (combo boxes showed as numbers)
