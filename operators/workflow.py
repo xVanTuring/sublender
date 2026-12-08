@@ -11,6 +11,8 @@ class SublenderOTApplyWorkflow(SublenderBaseOperator, bpy.types.Operator):
 
     def execute(self, context):
         material_inst = utils.find_active_material(context)
+        if material_inst is None:
+            return {"CANCELLED"}
         mat_setting = material_inst.sublender
         workflow_name: str = mat_setting.material_template
         self.report({"INFO"}, "Inflating material {0}".format(material_inst.name))
@@ -20,6 +22,9 @@ class SublenderOTApplyWorkflow(SublenderBaseOperator, bpy.types.Operator):
         )
         clss_name = formatting.gen_clss_name(mat_setting.graph_url)
         clss_info = globalvar.graph_clss.get(clss_name)
+        if clss_info is None or (workflow_name != consts.CUSTOM and material_template is None):
+            self.report({"WARNING"}, "The graph or the workflow of {} is not loaded".format(material_inst.name))
+            return {"CANCELLED"}
         output_info_usage: dict = clss_info.output_info.usage
         graph_setting = getattr(material_inst, clss_name)
 
@@ -29,7 +34,6 @@ class SublenderOTApplyWorkflow(SublenderBaseOperator, bpy.types.Operator):
                 if output_info_usage.get(template_texture) is not None:
                     name = output_info_usage.get(template_texture)[0]
                     setattr(graph_setting, formatting.sb_output_to_prop(name), True)
-            setattr(graph_setting, consts.SBS_CONFIGURED, True)
             workflow.inflate_template(material_inst, workflow_name, True)
         else:
             for output_info in clss_info.output_info.list:

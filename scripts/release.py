@@ -106,6 +106,9 @@ def main():
     assert python_code in blender_matrix, f"Python {python_code} doesn't match any Blender version"
     blender_version, version_min, version_max = blender_matrix[python_code]
 
+    # Wheels of an earlier build (other pins or Python version) must not end up in the package
+    for old_wheel in wheel_dir.glob("*.whl"):
+        old_wheel.unlink()
     build_wheel.download_all(str(wheel_dir))
     output_file = do_pack(wheel_dir, dist_path, blender_version, platform_key)
     print(f"Output file located at {output_file}")

@@ -39,7 +39,6 @@ class SublenderOTImportGraphsToLibrary(bpy.types.Operator):
                 graph_item["presets"].append(preset.name)
             graphtask_list.append(graph_item)
 
-        print(graphtask_list)
         globalvar.queue.put_nowait(graphtask_list)
         context.scene.sublender_library.importing_graphs.clear()
 

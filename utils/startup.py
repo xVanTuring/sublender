@@ -11,8 +11,10 @@ async def init_sublender_async(self, context):
     await sbsar_import.load_sbsars_async(self.report)
     props.scene.init_graph_items()
     props.scene.init_instance_of_graph(sublender_settings)
-    bpy.app.handlers.undo_post.append(on_blender_undo)
-    bpy.app.handlers.redo_post.append(on_blender_undo)
+    # Runs again for every scene of the file and every file load: add the handlers only once
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        if on_blender_undo not in handlers:
+            handlers.append(on_blender_undo)
     if sublender_settings.uuid == "":
         sublender_settings.uuid = str(uuid.uuid4())
     globalvar.current_uuid = sublender_settings.uuid
@@ -53,6 +55,6 @@ def on_blender_undo(_):
 
 
 def unregister():
-    if on_blender_undo in bpy.app.handlers.undo_post:
-        bpy.app.handlers.undo_post.remove(on_blender_undo)
-        bpy.app.handlers.redo_post.remove(on_blender_undo)
+    for handlers in (bpy.app.handlers.undo_post, bpy.app.handlers.redo_post):
+        while on_blender_undo in handlers:
+            handlers.remove(on_blender_undo)

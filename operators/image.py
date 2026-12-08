@@ -17,7 +17,8 @@ class SublenderOTDeleteImage(bpy.types.Operator):
             bl_image = bpy.data.images.get(self.bl_img_name)
             if bl_image is not None:
                 bpy.data.images.remove(bl_image)
-        os.remove(self.filepath)
+        if os.path.exists(self.filepath):
+            os.remove(self.filepath)
         globalvar.file_existence_dict[self.filepath] = False
         return {"FINISHED"}
 

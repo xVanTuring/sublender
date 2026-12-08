@@ -13,7 +13,6 @@ sub_panel_clss_list: typing.List = []
 material_templates: typing.Dict = {}
 material_template_enum: typing.List = []
 current_uuid = ""
-async_task_map: typing.Dict = {}
 
 eval_delegate_map: typing.Dict = {}
 file_existence_dict: typing.Dict = {}
@@ -33,9 +32,6 @@ instance_of_graph: list[tuple[str, str, str, int, int] | tuple[str, str, str]] =
 
 applying_preset = False
 
-display_restart = False
-
-task_id = 0
 queue: asyncio.Queue = asyncio.Queue()
 consumer_started = False
 

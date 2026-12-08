@@ -8,7 +8,7 @@ import bpy
 from .. import render, consts, globalvar, formatting
 from ..datatypes import OutputInfoData
 from ..preference import get_preferences, SublenderPreferences
-from ..props import get_material_sublender, ImportingGraphItem
+from ..props import get_material_sublender
 from ..render import command_line
 
 log = logging.getLogger(__name__)
@@ -44,15 +44,37 @@ def collect_alter_outputs(inputs, input_ids: typing.Iterable[str]) -> typing.Set
     return affected
 
 
-class RenderTextureBase:
-    process_list: typing.List[asyncio.subprocess.Process] = list()
-    material_name = ""
+_material_locks: typing.Dict[str, asyncio.Lock] = {}
 
-    def do_clean(self):
-        while self.process_list:
-            process = self.process_list.pop()
-            if process.returncode is None:
-                process.kill()
+
+def material_lock(material_name: str) -> asyncio.Lock:
+    """Lock serializing the renders of one material, they write the same texture files."""
+    lock = _material_locks.get(material_name)
+    if lock is None:
+        lock = _material_locks[material_name] = asyncio.Lock()
+    return lock
+
+
+async def run_sbsrender(sbs_render_path: str, cmd_list: typing.List[str]) -> typing.Tuple[int, bytes]:
+    """Run sbsrender, returns the exit code and stderr. The process is killed when cancelled."""
+    # Never PIPE stdout without reading it: sbsrender blocks once the pipe buffer is full.
+    process = await asyncio.create_subprocess_exec(
+        sbs_render_path,
+        *cmd_list,
+        stdout=asyncio.subprocess.DEVNULL,
+        stderr=asyncio.subprocess.PIPE,
+    )
+    try:
+        _, stderr = await process.communicate()
+    except asyncio.CancelledError:
+        if process.returncode is None:
+            process.kill()
+        raise
+    return process.returncode, stderr or b""
+
+
+class RenderTextureBase:
+    material_name = ""
 
     async def render_map(
             self,
@@ -62,29 +84,11 @@ class RenderTextureBase:
             output_dict: dict[str, OutputInfoData],
             image_format: str,
     ):
-        sbs_render_path = get_preferences().sbs_render
-        # Never PIPE stdout without reading it: sbsrender blocks once the pipe buffer is full.
-        process = await asyncio.create_subprocess_exec(
-            sbs_render_path,
-            *cmd_list,
-            stdout=asyncio.subprocess.DEVNULL,
-            stderr=asyncio.subprocess.PIPE,
-        )
-        self.process_list.append(process)
-        try:
-            _, stderr = await process.communicate()
-        finally:
-            if process in self.process_list:
-                self.process_list.remove(process)
+        returncode, stderr = await run_sbsrender(get_preferences().sbs_render, cmd_list)
         output_file = os.path.join(output_dir, "{0}.{1}".format(output_id, image_format))
-        if process.returncode != 0 or not os.path.exists(output_file):
-            message = (stderr or b"").decode("utf-8", errors="replace").strip()
-            log.error(
-                "sbsrender failed for output %s (exit code %s): %s",
-                output_id,
-                process.returncode,
-                message,
-            )
+        if returncode != 0 or not os.path.exists(output_file):
+            message = stderr.decode("utf-8", errors="replace").strip()
+            log.error("sbsrender failed for output %s (exit code %s): %s", output_id, returncode, message)
             report = getattr(self, "report", None)
             if report is not None:
                 report({"ERROR"}, "Failed to render {0}: {1}".format(output_id, message[-200:]))
@@ -98,6 +102,14 @@ class RenderTextureBase:
         output_info = output_dict.get(output_id)
         bl_img_name = formatting.gen_image_name(self.material_name, output_info)
         texture_image = bpy.data.images.get(bl_img_name)
+        if texture_image is None:
+            # Names longer than Blender's limit (63 bytes before 5.0) are truncated, find it by file
+            output_abspath = os.path.normpath(output_file)
+            texture_image = next(
+                (img for img in bpy.data.images
+                 if img.filepath and os.path.normpath(bpy.path.abspath(img.filepath)) == output_abspath),
+                None,
+            )
         if texture_image is not None:
             texture_image.filepath = texture_path
             texture_image.reload()
@@ -148,15 +160,10 @@ class RenderTextureBase:
             )
         return worker_list
 
-    async def do_import_graph(self, preferences: SublenderPreferences, importing_graph: ImportingGraphItem):
-        if not importing_graph.enable:
-            return
-        material_name: str = importing_graph.material_name
+    async def do_import_graph(self, preferences: SublenderPreferences, material_name: str):
+        """Render every enabled output of a freshly imported material."""
         self.material_name = material_name
-
-        material_inst = bpy.data.materials.get(
-            importing_graph.material_name
-        )
+        material_inst = bpy.data.materials.get(material_name)
         if material_inst is None:
             return
         m_sublender = get_material_sublender(material_inst)
@@ -186,7 +193,10 @@ class RenderTextureBase:
             build_list,
         )
         await asyncio.gather(*worker_list)
-        material_inst.asset_generate_preview()
+        # The material may have been removed meanwhile, never keep a reference across an await
+        material_inst = bpy.data.materials.get(material_name)
+        if material_inst is not None:
+            material_inst.asset_generate_preview()
 
     async def do_update_texture(self, preferences: SublenderPreferences, texture_name: str, input_id):
         """Render the textures of ``self.material_name``.
@@ -236,18 +246,6 @@ class RenderTextureBase:
             )
             await asyncio.gather(*worker_list)
         else:
-            await self.render_specify_texture(
-                clss_info, graph_setting, param_list, target_dir, texture_name
-            )
-
-    async def render_specify_texture(
-            self, clss_info, graph_setting, param_list, target_dir, texture_name
-    ):
-        output_format = make_output_cmd(param_list, graph_setting, texture_name)
-        await self.render_map(
-            param_list,
-            texture_name,
-            target_dir,
-            clss_info.output_info.dict,
-            output_format,
-        )
+            await asyncio.gather(*self.make_batch_render_worker(
+                param_list, graph_setting, target_dir, clss_info.output_info.dict, [texture_name]
+            ))

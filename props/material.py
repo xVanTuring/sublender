@@ -1,3 +1,5 @@
+import os
+
 import bpy
 from bpy.props import StringProperty, BoolProperty, EnumProperty
 
@@ -5,6 +7,12 @@ from .. import async_loop, globalvar
 
 
 def package_path_updated(self, context):
+    # The file browser stores paths relative to the .blend file ("//"), which neither os.path
+    # nor sbsrender understand: keep the absolute path. Assigning it calls this callback again.
+    absolute = os.path.normpath(bpy.path.abspath(self.package_path)) if self.package_path else ""
+    if absolute != self.package_path:
+        self.package_path = absolute
+        return
     if self.package_missing:
         async_loop.call_operator_later(context, "sublender.load_missing_sbsar", sbsar_path=self.package_path)
 

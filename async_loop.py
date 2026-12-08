@@ -147,6 +147,22 @@ def ensure_async_loop():
         bpy.app.timers.register(_timer_kick, first_interval=0.0)
 
 
+def cancel_all_tasks(timeout: float = 2.0):
+    """Cancel every pending task and let them finish, e.g. before another file is opened.
+
+    Cancelled renders kill their sbsrender process instead of writing into the next file.
+    """
+    loop = get_loop()
+    if loop.is_closed() or loop.is_running():
+        return
+    tasks = [task for task in asyncio.all_tasks(loop=loop) if not task.done()]
+    if not tasks:
+        return
+    for task in tasks:
+        task.cancel()
+    loop.run_until_complete(asyncio.wait(tasks, timeout=timeout))
+
+
 def erase_async_loop():
     log.debug("Erasing async loop")
     if bpy.app.timers.is_registered(_timer_kick):
@@ -307,4 +323,5 @@ def register():
 
 
 def unregister():
+    cancel_all_tasks()
     erase_async_loop()

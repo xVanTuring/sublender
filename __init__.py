@@ -34,8 +34,10 @@ saved = False
 @persistent
 def on_load_pre(_):
     """Remove all classes and global states generated for the previous file"""
-    from . import property_group
+    from . import async_loop, property_group
 
+    # Renders of the previous file must not continue in the next one
+    async_loop.cancel_all_tasks()
     property_group.unregister_all()
     globalvar.clear()
 

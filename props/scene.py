@@ -14,7 +14,6 @@ def get_graph_list(_, __):
 def init_graph_items():
     globalvar.graph_enum.clear()
     package_url_set = set()
-    i = 0
     for material in bpy.data.materials:
         m_sublender = material.sublender
         if (
@@ -31,7 +30,6 @@ def init_graph_items():
                         m_sublender.graph_url,
                     )
                 )
-                i += 1
 
 
 def active_graph_updated(self, _):

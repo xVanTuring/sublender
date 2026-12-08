@@ -12,7 +12,6 @@ class SublenderOTParseSelectedSbsarsToLibrary(
     bl_description = "Parse Sbsars"
 
     files_list: StringProperty()
-    task_id = "SublenderOTParseSelectedSbsarsToLibrary"
 
     async def parse_selected_sbsars_to_library(self, context):
         importing_graphs = context.scene.sublender_library.importing_graphs

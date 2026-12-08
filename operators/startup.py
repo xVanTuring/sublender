@@ -8,7 +8,6 @@ class SublenderOTInitAsync(async_loop.AsyncModalOperatorMixin, bpy.types.Operato
     bl_idname = "sublender.init_async"
     bl_label = "Init & Import"
     bl_description = "Init Sublender"
-    task_id = "Sublender_Init_Async"
     pop_import: BoolProperty(default=False, name="Pop Import")
 
     @classmethod
