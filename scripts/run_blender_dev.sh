@@ -3,7 +3,8 @@
 # Usage: bash scripts/run_blender_dev.sh [version]          (default: 5.3)
 #
 # Everything Blender writes (preferences, library) goes to .cache/dev-home/<version>, your own
-# Blender configuration is not touched. sbsrender is searched like scripts/run_sbsrender_tests.sh.
+# Blender configuration is not touched. sbsrender is searched like scripts/run_e2e_tests.sh.
+# SUBLENDER_SRE_PATH sets the folder of the Substance 3D Integration Tools (default: Adobe's install folder).
 set -euo pipefail
 cd "$(dirname "$0")/.."
 ROOT="$(pwd)"
@@ -53,4 +54,5 @@ BLENDER_USER_CONFIG="$home/config" \
     SUBLENDER_DEV_DEPS="$deps" \
     SUBLENDER_DEV_LIBRARY="$home/library" \
     SUBLENDER_SBSRENDER="$sbsrender" \
+    SUBLENDER_SRE_PATH="${SUBLENDER_SRE_PATH:-}" \
     "$blender" --python "$ROOT/scripts/dev_startup.py"
