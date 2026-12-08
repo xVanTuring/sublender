@@ -1,87 +1,51 @@
-"""End-to-end tests with the real sbsrender of Substance Designer / Automation Toolkit.
+"""End-to-end tests with the real renderers: sbsrender and the Substance 3D Integration Tools.
 
-Skipped unless both are given (scripts/run_sbsrender_tests.sh sets them):
+Each renderer runs only when given (scripts/run_e2e_tests.sh sets what it finds):
   SUBLENDER_SBSRENDER  path of the sbsrender executable
-  SUBLENDER_E2E_SBSAR  real .sbsar files, separated by os.pathsep
+  SUBLENDER_SRE_PATH   folder of the Substance 3D Integration Tools (substance_remote_engine)
+  SUBLENDER_E2E_SBSAR  real .sbsar files, separated by os.pathsep (required by both)
 """
 import hashlib
 import os
+import shutil
 import tempfile
 import unittest
 
 import bpy
 
-from sublender import async_loop, consts, formatting, globalvar, preference, render, sbsar_import
+from sublender import consts, formatting, globalvar, preference, render, sbsar_import
 from sublender.parser.sbsarlite import SBSARTypeEnum
-from sublender.render import sublender_library
-from sublender.render.texture_render_base import RenderTextureBase
-from sublender.scene_importer.sublender_ot_import_graph import SublenderOTImportGraph
+from sublender.render import backend, sre_engine, sublender_library
 from tests.blender import helpers
+from tests.blender.fakes import TEMPLATE, FakeImportOperator, FakePreviewRenderer, FakeTextureRenderer, run
 
 SBSRENDER = os.environ.get("SUBLENDER_SBSRENDER", "")
+SRE_PATH = os.environ.get("SUBLENDER_SRE_PATH", "")
 SBSAR_FILES = [p for p in os.environ.get("SUBLENDER_E2E_SBSAR", "").split(os.pathsep) if p]
-ENABLED = bool(SBSRENDER and SBSAR_FILES)
-SKIP_REASON = "set SUBLENDER_SBSRENDER and SUBLENDER_E2E_SBSAR to run (scripts/run_sbsrender_tests.sh)"
+SBSRENDER_ENABLED = bool(SBSRENDER and SBSAR_FILES)
+SRE_ENABLED = bool(SRE_PATH and SBSAR_FILES)
+SKIP_SBSRENDER = "set SUBLENDER_SBSRENDER and SUBLENDER_E2E_SBSAR to run (scripts/run_e2e_tests.sh)"
+SKIP_SRE = "set SUBLENDER_SRE_PATH and SUBLENDER_E2E_SBSAR to run (scripts/run_e2e_tests.sh)"
 
-TEMPLATE = "pbr_metallic_roughness.json"
+
+def tearDownModule():
+    # Stop the engine started by the tests
+    sre_engine.shutdown()
+
+
+def use_backend(preferences, name):
+    preferences.render_backend = name
+    if name == backend.SBSRENDER:
+        preferences.sbs_render = SBSRENDER
+    else:
+        preferences.sre_path = SRE_PATH
+        # The GPU engine renders exactly like sbsrender, CPU differs a little
+        preferences.sre_engine = consts.sre_engine_items[0][0]
 
 
 def file_hash(path):
     with open(path, "rb") as f:
         return hashlib.sha256(f.read()).hexdigest()
-
-
-class Collector:
-    """Report sink shared by the fake operators."""
-
-    def __init__(self):
-        self.reports = []
-
-    def report(self, level, message):
-        self.reports.append((set(level), message))
-
-    def errors(self):
-        return [message for level, message in self.reports if "ERROR" in level]
-
-
-class FakeImportOperator(Collector):
-    use_same_config = False
-    material_template = TEMPLATE
-
-
-for _name in (
-        "import_one_graph",
-        "find_sbs_graph",
-        "build_material",
-        "apply_to_selected_object",
-        "apply_visible_if_setting",
-        "apply_template_to_material",
-        "enable_all_output",
-        "inflate_material_by_template",
-):
-    setattr(FakeImportOperator, _name, SublenderOTImportGraph.__dict__[_name])
-del _name
-
-
-class FakeTextureRenderer(Collector, RenderTextureBase):
-    pass
-
-
-class FakePreviewRenderer(Collector):
-    engine = "eevee"
-    invert_normal = False
-    cloth_template = False
-    preset_name = ""
-    library_uid = ""
-
-
-for _name in ("render_map", "render_graph", "_render_preview", "run_async", "import_graph_to_library"):
-    setattr(FakePreviewRenderer, _name, sublender_library.SublenderOTRenderPreviewAsync.__dict__[_name])
-del _name
-
-
-def run(coroutine):
-    return async_loop.get_loop().run_until_complete(coroutine)
 
 
 def pick_input_for(graph, output_uid):
@@ -94,13 +58,12 @@ def pick_input_for(graph, output_uid):
     return None
 
 
-@unittest.skipUnless(ENABLED, SKIP_REASON)
-class SbsrenderTextureTest(unittest.TestCase):
-    """Import a real sbsar, render its textures with sbsrender and load them into the material."""
+class MaterialHelpers:
+    backend = ""
 
     def setUp(self):
         self.preferences = preference.get_preferences()
-        self.preferences.sbs_render = SBSRENDER
+        use_backend(self.preferences, self.backend)
         self.preferences.output_size_x = "8"  # 256 x 256 keeps the test fast
         self.preferences.output_size_lock = True
         self.preferences.rerender_affected_texture = True
@@ -160,6 +123,10 @@ class SbsrenderTextureTest(unittest.TestCase):
                     self.assertIsNotNone(node, "no image node for {}".format(output.usages[0]))
                     self.assertEqual(node.image, image)
         return outputs
+
+
+class TextureCases(MaterialHelpers):
+    """Import a real sbsar, render its textures and load them into the material."""
 
     def test_import_and_render(self):
         for path in SBSAR_FILES:
@@ -241,14 +208,15 @@ class SbsrenderTextureTest(unittest.TestCase):
         self.assertTrue(renderer.errors())
 
 
-@unittest.skipUnless(ENABLED, SKIP_REASON)
-class LibraryPreviewTest(unittest.TestCase):
-    """Import a real sbsar to the library: sbsrender + a background Blender rendering the preview ball."""
+class LibraryCases:
+    """Import a real sbsar to the library: render its maps, then a background Blender renders the ball."""
+
+    backend = ""
 
     def setUp(self):
         self.library_dir = tempfile.mkdtemp(prefix="sublender_library_")
         self.preferences = preference.get_preferences()
-        self.preferences.sbs_render = SBSRENDER
+        use_backend(self.preferences, self.backend)
         self.preferences.library_path = self.library_dir
         sublender_library.load_library()
         sublender_library.ensure_library()
@@ -298,3 +266,107 @@ class LibraryPreviewTest(unittest.TestCase):
 
     def test_cycles_preview(self):
         self.check_library(self.import_to_library("cycles"))
+
+
+@unittest.skipUnless(SBSRENDER_ENABLED, SKIP_SBSRENDER)
+class SbsrenderTextureTest(TextureCases, unittest.TestCase):
+    backend = backend.SBSRENDER
+
+
+@unittest.skipUnless(SRE_ENABLED, SKIP_SRE)
+class SreTextureTest(TextureCases, unittest.TestCase):
+    backend = backend.SRE
+
+    def test_parameters_stay_loaded(self):
+        """The second render of a material sends the changed value only."""
+        graph, item, material = self.import_material(SBSAR_FILES[0])
+        renderer = FakeTextureRenderer()
+        run(renderer.do_import_graph(self.preferences, item.material_name))
+        session = sre_engine.get_session()
+        instance = session.instances[material.name]
+        before = dict((k, v.get("value")) for k, v in instance.graphs[graph.pkgUrl].inputs.items())
+
+        base_color = next(o for o in self.enabled_outputs(material) if o.usages and o.usages[0] == "baseColor")
+        m_input = pick_input_for(graph, base_color.uid)
+        if m_input is None:
+            self.skipTest("no float input changes the base color")
+        settings = getattr(material, formatting.gen_clss_name(graph.pkgUrl))
+        setattr(settings, m_input.prop, (m_input.max if m_input.max is not None else 1.0))
+        renderer = FakeTextureRenderer()
+        renderer.material_name = material.name
+        run(renderer.do_update_texture(self.preferences, "", {m_input.uid}))
+        self.assertEqual(renderer.errors(), [])
+        self.assertIs(session.instances[material.name], instance, "the package was loaded again")
+        after = dict((k, v.get("value")) for k, v in instance.graphs[graph.pkgUrl].inputs.items())
+        self.assertEqual({k for k in after if after[k] != before[k]}, {m_input.identifier})
+
+
+@unittest.skipUnless(SBSRENDER_ENABLED, SKIP_SBSRENDER)
+class SbsrenderLibraryPreviewTest(LibraryCases, unittest.TestCase):
+    backend = backend.SBSRENDER
+
+
+@unittest.skipUnless(SRE_ENABLED, SKIP_SRE)
+class SreLibraryPreviewTest(LibraryCases, unittest.TestCase):
+    backend = backend.SRE
+
+
+def png_bit_depth(path):
+    with open(path, "rb") as f:
+        return f.read(25)[24]
+
+
+def mean_difference(path_a, path_b):
+    """Mean absolute difference of the pixels of two images of the same size, in 0..1."""
+    a = bpy.data.images.load(path_a)
+    b = bpy.data.images.load(path_b)
+    try:
+        if tuple(a.size) != tuple(b.size):
+            return 1.0
+        pixels_a, pixels_b = a.pixels[:], b.pixels[:]
+        # Every 7th value is enough and keeps it fast
+        pairs = list(zip(pixels_a[::7], pixels_b[::7]))
+        return sum(abs(x - y) for x, y in pairs) / len(pairs)
+    finally:
+        bpy.data.images.remove(a)
+        bpy.data.images.remove(b)
+
+
+@unittest.skipUnless(SBSRENDER_ENABLED and SRE_ENABLED, "needs both sbsrender and the Integration Tools")
+class SameResultTest(MaterialHelpers, unittest.TestCase):
+    """Both renderers make the same textures, the user's values and the package defaults included."""
+
+    backend = backend.SBSRENDER
+
+    def render_all(self, backend_name, material_name):
+        use_backend(self.preferences, backend_name)
+        renderer = FakeTextureRenderer()
+        run(renderer.do_import_graph(self.preferences, material_name))
+        self.assertEqual(renderer.errors(), [])
+
+    def test_same_textures(self):
+        for path in SBSAR_FILES:
+            with self.subTest(sbsar=os.path.basename(path)):
+                graph, item, material = self.import_material(path)
+                m_input = next((i for i in graph.inputs if i.type == SBSARTypeEnum.FLOAT1
+                                and not i.identifier.startswith("$") and i.max is not None), None)
+                if m_input is not None:
+                    settings = getattr(material, formatting.gen_clss_name(graph.pkgUrl))
+                    setattr(settings, m_input.prop, m_input.max)
+                target_dir = render.texture_output_dir(material.name)
+                self.render_all(backend.SBSRENDER, material.name)
+                reference = tempfile.mkdtemp(prefix="sublender_sbsrender_")
+                outputs = self.enabled_outputs(material)
+                for output in outputs:
+                    shutil.copy(os.path.join(target_dir, output.name + ".png"), reference)
+                self.render_all(backend.SRE, material.name)
+                differences = {}
+                for output in outputs:
+                    a = os.path.join(reference, output.name + ".png")
+                    b = os.path.join(target_dir, output.name + ".png")
+                    differences[output.name] = (round(mean_difference(a, b), 4), png_bit_depth(a), png_bit_depth(b))
+                print("\n", os.path.basename(path), differences)
+                self.assertTrue(all(d[0] < 0.01 for d in differences.values()), differences)
+                helpers.cleanup()
+                for image in list(bpy.data.images):
+                    bpy.data.images.remove(image)
