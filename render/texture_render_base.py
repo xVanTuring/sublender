@@ -9,7 +9,8 @@ from .. import render, consts, globalvar, formatting
 from ..datatypes import OutputInfoData
 from ..preference import get_preferences, SublenderPreferences
 from ..props import get_material_sublender
-from ..render import command_line
+from ..render import backend, command_line, sre_engine
+from .sre_protocol import SreError
 
 log = logging.getLogger(__name__)
 
@@ -89,11 +90,14 @@ class RenderTextureBase:
         if returncode != 0 or not os.path.exists(output_file):
             message = stderr.decode("utf-8", errors="replace").strip()
             log.error("sbsrender failed for output %s (exit code %s): %s", output_id, returncode, message)
-            report = getattr(self, "report", None)
-            if report is not None:
-                report({"ERROR"}, "Failed to render {0}: {1}".format(output_id, message[-200:]))
+            self.report_error("Failed to render {0}: {1}".format(output_id, message[-200:]))
             return
         self.load_texture(output_file, output_id, output_dict)
+
+    def report_error(self, message: str):
+        report = getattr(self, "report", None)
+        if report is not None:
+            report({"ERROR"}, message)
 
     def load_texture(self, output_file: str, output_id: str, output_dict: dict[str, OutputInfoData]):
         # Unsaved file: the textures are in the temp dir, a path relative to nothing breaks once
@@ -172,27 +176,12 @@ class RenderTextureBase:
         if clss_info is None:
             return
         graph_setting = getattr(material_inst, clss_name)
-        param_list = command_line.generate_render_params(
-            preferences,
-            material_name,
-            m_sublender,
-            clss_info.input,
-            graph_setting,
-        )
-        target_dir = render.texture_output_dir(material_name)
-        build_list = []
-        output_info_list = clss_info.output_info.list
-        for output in output_info_list:
-            if getattr(graph_setting, formatting.sb_output_to_prop(output.name)):
-                build_list.append(output.name)
-        worker_list = self.make_batch_render_worker(
-            param_list,
-            graph_setting,
-            target_dir,
-            clss_info.output_info.dict,
-            build_list,
-        )
-        await asyncio.gather(*worker_list)
+        build_list = [
+            output.name
+            for output in clss_info.output_info.list
+            if getattr(graph_setting, formatting.sb_output_to_prop(output.name))
+        ]
+        await self.render_outputs(preferences, m_sublender, clss_info, graph_setting, build_list)
         # The material may have been removed meanwhile, never keep a reference across an await
         material_inst = bpy.data.materials.get(material_name)
         if material_inst is not None:
@@ -213,14 +202,6 @@ class RenderTextureBase:
         if clss_info is None:
             return
         graph_setting = getattr(material_inst, clss_name)
-        param_list = command_line.generate_render_params(
-            preferences,
-            self.material_name,
-            m_sublender,
-            clss_info.input,
-            graph_setting,
-        )
-        target_dir = render.texture_output_dir(self.material_name)
 
         if texture_name == "":
             input_ids = {input_id} if isinstance(input_id, str) else set(input_id)
@@ -236,16 +217,54 @@ class RenderTextureBase:
                     continue
                 if getattr(graph_setting, formatting.sb_output_to_prop(output.name)):
                     build_list.append(output.name)
-
-            worker_list = self.make_batch_render_worker(
-                param_list,
-                graph_setting,
-                target_dir,
-                clss_info.output_info.dict,
-                build_list,
-            )
-            await asyncio.gather(*worker_list)
         else:
-            await asyncio.gather(*self.make_batch_render_worker(
-                param_list, graph_setting, target_dir, clss_info.output_info.dict, [texture_name]
-            ))
+            build_list = [texture_name]
+        await self.render_outputs(preferences, m_sublender, clss_info, graph_setting, build_list)
+
+    async def render_outputs(self, preferences: SublenderPreferences, m_sublender, clss_info, graph_setting,
+                             build_list: typing.List[str]):
+        """Render the given outputs of ``self.material_name`` and load them into the material."""
+        target_dir = render.texture_output_dir(self.material_name)
+        output_dict = clss_info.output_info.dict
+        if backend.active_backend(preferences) == backend.SRE:
+            await self.render_outputs_with_engine(preferences, m_sublender, clss_info, graph_setting, build_list)
+            return
+        param_list = command_line.generate_render_params(
+            preferences,
+            self.material_name,
+            m_sublender,
+            clss_info.input,
+            graph_setting,
+        )
+        await asyncio.gather(*self.make_batch_render_worker(
+            param_list, graph_setting, target_dir, output_dict, build_list
+        ))
+
+    async def render_outputs_with_engine(self, preferences: SublenderPreferences, m_sublender, clss_info,
+                                         graph_setting, build_list: typing.List[str]):
+        if not build_list:
+            return
+        target_dir = render.texture_output_dir(self.material_name)
+        os.makedirs(target_dir, exist_ok=True)
+        # Read everything from Blender data before the first await
+        package_path = bpy.path.abspath(m_sublender.package_path)
+        graph_url = m_sublender.graph_url
+        values = backend.material_values(graph_setting, clss_info.input)
+        requests = backend.material_output_requests(graph_setting, build_list)
+        backend.prune_engine_instances()
+        try:
+            files = await sre_engine.get_session().render(
+                self.material_name, package_path, graph_url, values, requests, target_dir,
+                backend.engine_config(preferences),
+            )
+        except SreError as e:
+            log.error("Substance engine failed for %s: %s", self.material_name, e)
+            self.report_error("Failed to render {0}: {1}".format(self.material_name, e))
+            return
+        for name in build_list:
+            path = files.get(name)
+            if path is None:
+                log.error("Substance engine did not render output %s of %s", name, self.material_name)
+                self.report_error("Failed to render {0}".format(name))
+                continue
+            self.load_texture(path, name, clss_info.output_info.dict)

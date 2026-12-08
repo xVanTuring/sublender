@@ -4,6 +4,7 @@ import tempfile
 import os
 from . import texture_render
 from . import sublender_library
+from . import sre_engine
 from .. import globalvar
 
 
@@ -34,3 +35,11 @@ def register():
 def unregister():
     texture_render.unregister()
     sublender_library.unregister()
+    # Disconnect, and stop the engine if the add-on started it and nobody else uses it
+    from . import backend
+
+    try:
+        disconnect = not backend.adobe_addon_enabled()
+    except (AttributeError, RuntimeError):
+        disconnect = True
+    sre_engine.shutdown(disconnect)

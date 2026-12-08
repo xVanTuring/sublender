@@ -1,4 +1,5 @@
 import os
+import platform
 
 from bpy.props import (
     FloatProperty,
@@ -100,3 +101,20 @@ output_bit_depth = [
     ("16f", "Float 16", "Float 16"),
     ("32f", "Float 32", "Float 32"),
 ]
+
+# Substance 3D Integration Tools (Substance Remote Engine): install folder of Adobe's installer.
+# The GPU engine comes first, it is the default: the textures are the same as sbsrender's (CPU differs a little)
+if platform.system() == "Windows":
+    sre_binary_name = "substance_remote_engine.exe"
+    sre_default_dir = os.path.join(os.path.expanduser("~"), "AppData", "Roaming", "Adobe", "Substance3DIntegrationTools")
+    sre_engine_items = [("DX", "DirectX", ""), ("CPU", "CPU", ""), ("VK", "Vulkan", ""), ("OGL", "OpenGL", "")]
+elif platform.system() == "Darwin":
+    sre_binary_name = "substance_remote_engine"
+    sre_default_dir = os.path.join(
+        os.path.expanduser("~"), "Library", "Application Support", "Adobe", "Substance3DIntegrationTools"
+    )
+    sre_engine_items = [("MTL", "Metal", ""), ("CPU", "CPU", ""), ("VK", "Vulkan", ""), ("OGL", "OpenGL", "")]
+else:
+    sre_binary_name = "substance_remote_engine"
+    sre_default_dir = os.path.join(os.path.expanduser("~"), "Adobe", "Substance3DIntegrationTools")
+    sre_engine_items = [("OGL", "OpenGL", ""), ("CPU", "CPU", ""), ("VK", "Vulkan", "")]

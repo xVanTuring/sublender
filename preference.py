@@ -86,6 +86,29 @@ class SublenderPreferences(bpy.types.AddonPreferences):
         name="Substance Render Engine",
     )
     custom_engine: StringProperty(name="Custom Engine", default="")
+    render_backend: EnumProperty(
+        name="Renderer",
+        items=[
+            ("AUTO", "Automatic", "Substance 3D Integration Tools when installed, sbsrender otherwise"),
+            ("SBSRENDER", "sbsrender", "sbsrender of Substance 3D Designer or the Automation Toolkit"),
+            ("SRE", "Substance 3D Integration Tools", "The free engine of Adobe's Substance 3D add-on for Blender"),
+        ],
+        default="AUTO",
+    )
+    sre_path: StringProperty(
+        name="Integration Tools Path",
+        description="Folder of the Substance 3D Integration Tools (substance_remote_engine)",
+        default=consts.sre_default_dir,
+        subtype="DIR_PATH",
+    )
+    sre_engine: EnumProperty(
+        name="Engine",
+        description="Render engine of the Integration Tools, applied when it starts",
+        items=consts.sre_engine_items,
+        default=consts.sre_engine_items[0][0],
+    )
+    sre_cores: IntProperty(name="CPU Cores", min=1, max=256, default=32)
+    sre_memory_budget: IntProperty(name="Memory Budget (MB)", min=256, default=2048)
     sbs_render: StringProperty(
         name="Sbsrender Path", default=default_sbsrender_path, subtype="FILE_PATH"
     )
@@ -113,8 +136,35 @@ class SublenderPreferences(bpy.types.AddonPreferences):
     )
 
     def draw(self, _):
+        from .render import backend
+
         layout = self.layout
-        layout.prop(self, "sbs_render")
+        layout.prop(self, "render_backend")
+        box = layout.box()
+        active = backend.active_backend(self)
+        if active == backend.SRE:
+            installed = backend.sre_installed(self)
+            box.label(
+                text="Rendering with the Substance 3D Integration Tools" if installed
+                else "Substance 3D Integration Tools not found in this folder",
+                icon="CHECKMARK" if installed else "ERROR",
+            )
+            box.prop(self, "sre_path")
+            row = box.row()
+            row.prop(self, "sre_engine")
+            row.prop(self, "sre_cores")
+            row.prop(self, "sre_memory_budget")
+        else:
+            box.label(text="Rendering with sbsrender")
+            box.prop(self, "sbs_render")
+            row = box.row()
+            row.prop(self, "engine_enum")
+            row.prop(self, "memory_budget")
+            if self.engine_enum == consts.CUSTOM:
+                box.prop(self, "custom_engine")
+            if self.render_backend == backend.AUTO:
+                box.label(text="The Substance 3D Integration Tools are used once installed in:")
+                box.prop(self, "sre_path")
         layout.prop(self, "library_path")
         row = layout.row()
         row.prop(self, "output_size_x", text="Default Texture Size")
@@ -126,12 +176,7 @@ class SublenderPreferences(bpy.types.AddonPreferences):
         row = layout.row()
         row.prop(self, "enable_output_params", toggle=1)
         row.prop(self, "enable_visible_if", toggle=1, icon="HIDE_OFF")
-        row = layout.row()
-        row.prop(self, "memory_budget")
-        row.prop(self, "hide_channels", toggle=1)
-        layout.prop(self, "engine_enum")
-        if self.engine_enum == consts.CUSTOM:
-            layout.prop(self, "custom_engine")
+        layout.prop(self, "hide_channels", toggle=1)
         layout.prop(self, "library_preview_engine")
 
         layout.prop(self, "rerender_affected_texture")

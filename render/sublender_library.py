@@ -12,6 +12,8 @@ from bpy.props import StringProperty, BoolProperty
 from bpy.utils import previews
 
 from .. import async_loop, utils, parser, globalvar, consts, preference, property_group, formatting
+from . import backend, sre_engine
+from .sre_protocol import SreError
 
 log = logging.getLogger(__name__)
 
@@ -142,7 +144,7 @@ class SublenderOTRenderPreviewAsync(
         return await self.run_async(sbs_render_path, cmd_list)
 
     async def render_graph(
-            self, package_path, param_list, pkg_url, is_preset=False, category=""
+            self, package_path, param_list, pkg_url, is_preset=False, category="", preset_params=None
     ):
         package_info = globalvar.sbsar_dict.get(package_path)
         if package_info is None:
@@ -184,12 +186,12 @@ class SublenderOTRenderPreviewAsync(
         async with _preview_lock():
             return await self._render_preview(
                 package_path, param_list, pkg_url, is_preset, category, package_info, current_graph,
-                build_list, label, uu_key,
+                build_list, label, uu_key, preset_params,
             )
 
     async def _render_preview(
             self, package_path, param_list, pkg_url, is_preset, category, package_info, current_graph,
-            build_list, label, uu_key,
+            build_list, label, uu_key, preset_params=None,
     ):
         render_dir = get_sublender_library_render_dir()
         # The template loads these files: never let it pick up the maps of the previous material
@@ -197,19 +199,25 @@ class SublenderOTRenderPreviewAsync(
             stale = os.path.join(render_dir, usage + ".png")
             if os.path.exists(stale):
                 os.remove(stale)
-        worker_list = []
-        for output in build_list:
-            per_output_cmd = param_list[:]
-            per_output_cmd.append("--input-graph-output")
-            per_output_cmd.append(output[0])
-            per_output_cmd.append("--output-name")
-            per_output_cmd.append(output[1])
-            worker_list.append(self.render_map(per_output_cmd))
+        if backend.active_backend(preference.get_preferences()) == backend.SRE:
+            if not await self._render_maps_with_engine(
+                    package_path, pkg_url, current_graph, preset_params, build_list, render_dir
+            ):
+                return None, None
+        else:
+            worker_list = []
+            for output in build_list:
+                per_output_cmd = param_list[:]
+                per_output_cmd.append("--input-graph-output")
+                per_output_cmd.append(output[0])
+                per_output_cmd.append("--output-name")
+                per_output_cmd.append(output[1])
+                worker_list.append(self.render_map(per_output_cmd))
 
-        return_codes = await asyncio.gather(*worker_list)
-        if any(code != 0 for code in return_codes):
-            self.report({"ERROR"}, "sbsrender failed to render the maps of {}".format(pkg_url))
-            return None, None
+            return_codes = await asyncio.gather(*worker_list)
+            if any(code != 0 for code in return_codes):
+                self.report({"ERROR"}, "sbsrender failed to render the maps of {}".format(pkg_url))
+                return None, None
         rendered = {output[1] for output in build_list}
         for usage in default_usage_list:
             if usage not in rendered:
@@ -273,6 +281,31 @@ class SublenderOTRenderPreviewAsync(
         generate_preview()
         return uu_key, current_graph
 
+    async def _render_maps_with_engine(self, package_path, pkg_url, graph, preset_params, build_list, render_dir):
+        """Render the maps of the preview with the Substance engine, ``build_list`` is (output, usage)."""
+        preferences = preference.get_preferences()
+        requests = {}
+        for output_id, usage in build_list:
+            requests.setdefault(output_id, sre_engine.OutputRequest(output_id, usage, "png", "8"))
+        try:
+            files = await sre_engine.get_session().render(
+                backend.LIBRARY_INSTANCE, package_path, pkg_url, backend.preset_values(graph, preset_params),
+                list(requests.values()), render_dir, backend.engine_config(preferences),
+            )
+        except SreError as e:
+            self.report({"ERROR"}, "Failed to render the maps of {}: {}".format(pkg_url, e))
+            return False
+        for output_id, usage in build_list:
+            path = files.get(output_id)
+            if path is None:
+                self.report({"ERROR"}, "Failed to render the maps of {}".format(pkg_url))
+                return False
+            target = os.path.join(render_dir, usage + ".png")
+            if os.path.normpath(path) != os.path.normpath(target):
+                # One output used for two usages
+                shutil.copyfile(path, target)
+        return True
+
     async def run_async(self, exec_path: str, cmd_list: List[str]) -> int:
         # Never PIPE stdout without reading it: the child blocks once the pipe buffer is full.
         process = await asyncio.create_subprocess_exec(
@@ -305,7 +338,8 @@ class SublenderOTRenderPreviewAsync(
                 preset_params=preset_parameters,
             )
             await self.render_graph(
-                package_path, param_list, material_info["pkg_url"], is_preset=True
+                package_path, param_list, material_info["pkg_url"], is_preset=True,
+                preset_params=preset_parameters,
             )
         else:
             if globalvar.consumer_started:
@@ -351,7 +385,8 @@ class SublenderOTRenderPreviewAsync(
                 preset_params=preset_params,
             )
             self.report({"INFO"}, "Importing Preset {}".format(preset_name))
-            await self.render_graph(package_path, param_list, graph_url, is_preset=True)
+            await self.render_graph(package_path, param_list, graph_url, is_preset=True,
+                                    preset_params=preset_params)
 
 
 class SublenderOTRemoveMaterial(bpy.types.Operator):

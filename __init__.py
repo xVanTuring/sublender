@@ -35,9 +35,12 @@ saved = False
 def on_load_pre(_):
     """Remove all classes and global states generated for the previous file"""
     from . import async_loop, property_group
+    from .render import sre_engine
 
     # Renders of the previous file must not continue in the next one
     async_loop.cancel_all_tasks()
+    # Its materials are gone: the packages loaded in the Substance engine for them too
+    sre_engine.forget_instances()
     property_group.unregister_all()
     globalvar.clear()
 
